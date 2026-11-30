@@ -191,7 +191,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-http-cache');
 // 允许混合内容（HTTP 电台流在 file:// 页面中播放）
 app.commandLine.appendSwitch('allow-running-insecure-content');
-app.commandLine.appendSwitch('disable-features', 'OutOfBlinkCors');
+app.commandLine.appendSwitch('disable-features', 'OutOfBlinkCors,CalculateNativeWinOcclusion');
 
 // 单实例锁：防止重复启动
 const gotTheLock = app.requestSingleInstanceLock();
@@ -218,6 +218,25 @@ let miniCollapsed = true;       // 迷你窗是否处于收起态。收起不用
 let miniFadeTimer = null;       // 迷你窗透明度渐变动画的定时器（渐入/渐出共用，开新动画先清旧的）
                                 // 重 show 首帧闪烁），改用 setOpacity(0)+鼠标穿透；所有「小窗是否开着」的
                                 // 判断一律用它，别用 isVisible()（opacity 0 时 isVisible 仍为 true）
+// ---------- 贴边悬浮条（2026-11-30） ----------
+let miniBar = null;             // 悬浮条窗口（独立于托盘迷你窗，复用同一套 mini-state / mini-control 通道）
+let miniBarExpanded = false;    // 是否展开（展开 = 条完全可见且可点击）
+let miniBarTickTimer = null;    // 光标轮询：Electron 没有全局 hover，只能轮询光标位置判断靠近/离开
+let miniBarForceUntil = 0;      // 首次"亮相"的强制展开截止时间（否则 tick 一发现鼠标不在条上就立刻收回）
+let miniBarCoolUntil = 0;       // 刚收回后的冷却时间：这段时间内不再因贴边而展开
+let miniBarDrag = null;         // 正在拖动：{ offsetX, offsetY, width, height, timer }
+let miniBarPreview = false;     // 设置面板打开期间的"常驻预览"标记（此时不自动收回）
+let miniBarLeaveAt = 0;         // 光标离开条的时间点（0 表示还在条内），用来做 1 秒延迟收起
+const MINI_BAR_HIDE_DELAY = 1000;   // 鼠标离开后多久收起（用户要求 1 秒，不要一走就没）
+// 顶部横条与左右竖卡片各自一套尺寸/透明度/偏移（用户要求两侧能单独调）
+let miniBarSettings = {
+  edge: 'top',
+  top: { width: 760, height: 97, opacity: 0.94, gap: 0, offsetX: 0, offsetY: 0 },
+  side: { width: 480, height: 178, opacity: 0.9, gap: 0, offsetX: 0, offsetY: 0 },
+  bgColor: '', showLyrics: false, autoStart: false, coexist: false, peek: 6, free: null
+};
+const MINI_BAR_H = 64;          // 顶部条的可拉伸高度下限（无边框透明窗 64px 地板）
+const MINI_BAR_DEFAULTS = JSON.parse(JSON.stringify(miniBarSettings));
 let latestPlayerState = { title: '', artist: '', cover: '', playing: false, volume: 0.05, muted: false, mode: 'list', fav: false, lyric: false }; // 渲染进程上报的最新状态，供小窗取用
 let latestMiniTheme = null; // 渲染进程推来的主题变量（accent/底色/文字色），小窗创建时补发，保证颜色跟主界面一致
 let thumbarPlaying = null;   // 上一次同步到任务栏缩略图的播放状态（null 表示还没建过）
@@ -953,6 +972,10 @@ function pushLyricScale(v) {
 ipcMain.on('lyric-data', (e, payload) => {
   lastLyricData = payload;
   if (lyricWin && !lyricWin.isDestroyed()) lyricWin.webContents.send('lyric-data', payload);
+  // 悬浮条也要一行歌词：桌面歌词关着时主界面仍会为条推一份，所以这里必须转发
+  if (miniBar && !miniBar.isDestroyed() && payload && payload.current) {
+    miniBar.webContents.send('mini-bar-lyric', { cur: payload.current || '', next: payload.next || '', idx: payload.lineIndex });
+  }
 });
 ipcMain.handle('lyric-get-data', () => lastLyricData);
 
@@ -1600,6 +1623,8 @@ function showTrayContextMenu() {
 }
 
 function showWindow() {
+  // 主界面回来时把顶部贴边条收掉：两个窗口同时占屏没必要（条自己点封面也会调这里）
+  hideMiniBar();
   // 主窗口聚焦会让迷你窗失焦 → 走 createMiniPlayer 的 blur→hide 自动收起（点外部收起）
   if (win) {
     win.show();
@@ -1773,6 +1798,455 @@ function scheduleMiniDestroy() {
   }, MINI_DESTROY_DELAY);
 }
 
+// ---------- 顶部贴边迷你条 ----------
+// 形态：一条圆角悬浮条，可停靠屏幕顶部 / 左侧 / 右侧。窗口创建后位置固定不动，滑出与收回完全交给
+// 渲染端 CSS transform 动画（合成器上跑，60fps）；旧版用 16ms setBounds 逐帧移窗口，Windows 分层
+// 透明窗每次重排都很贵，看到的"卡、帧数不够"就是它。
+// 收起时整条被 translate 移出窗口可视区，而窗口本身仍覆盖屏幕上那块矩形，所以收起态必须
+// setIgnoreMouseEvents(true) 让鼠标穿透，否则空窗口会吃掉桌面点击；展开时再关掉穿透，按钮才可点。
+// 窗口 focusable:false（WS_EX_NOACTIVATE）：点条上的按钮不抢焦点，也不会把主界面顶到后面。
+function mbClamp(v, lo, hi, dflt) {
+  const n = Number(v);
+  return isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+}
+
+function normalizeMiniBarSettings(raw) {
+  const s = JSON.parse(JSON.stringify(MINI_BAR_DEFAULTS));
+  if (!raw || typeof raw !== 'object') return s;
+  const edge = String(raw.edge || 'top');
+  s.edge = (edge === 'left' || edge === 'right' || edge === 'free') ? edge : 'top';
+  // 旧版配置把顶部条参数直接平铺在根上（width/opacity/gap/offsetX/offsetY），这里做一次迁移
+  const t = (raw.top && typeof raw.top === 'object') ? raw.top
+    : { width: raw.width, opacity: raw.opacity, gap: raw.gap, offsetX: raw.offsetX, offsetY: raw.offsetY };
+  s.top = {
+    // 顶部横条上限 = 用户调好的 760×97，再高按钮会把歌名/歌词挤没
+    width: Math.round(mbClamp(t.width, 470, 760, 760)),
+    height: Math.round(mbClamp(t.height, 64, 97, 97)),
+    opacity: mbClamp(t.opacity, 0.35, 1, 0.94),
+    gap: Math.round(mbClamp(t.gap, 0, 60, 0)),
+    offsetX: Math.round(mbClamp(t.offsetX, -1400, 1400, 0)),
+    offsetY: Math.round(mbClamp(t.offsetY, -800, 800, 0))
+  };
+  const sd = (raw.side && typeof raw.side === 'object') ? raw.side : {};
+  s.side = {
+    width: Math.round(mbClamp(sd.width, 180, 480, 480)),
+    height: Math.round(mbClamp(sd.height, 128, 178, 178)),
+    opacity: mbClamp(sd.opacity, 0.35, 1, 0.9),
+    gap: Math.round(mbClamp(sd.gap, 0, 60, 0)),
+    offsetX: Math.round(mbClamp(sd.offsetX, -900, 900, 0)),
+    offsetY: Math.round(mbClamp(sd.offsetY, -800, 800, 0))
+  };
+  s.bgColor = /^#[0-9a-fA-F]{6}$/.test(String(raw.bgColor || '')) ? String(raw.bgColor) : '';
+  s.showLyrics = !!raw.showLyrics;
+  s.autoStart = !!raw.autoStart;
+  s.coexist = !!raw.coexist;
+  s.peek = Math.round(mbClamp(raw.peek, 0, 20, 6));
+  s.free = (raw.free && isFinite(raw.free.x) && isFinite(raw.free.y))
+    ? { x: Math.round(raw.free.x), y: Math.round(raw.free.y) } : null;
+  if (s.edge === 'free' && !s.free) s.edge = 'top';
+  return s;
+}
+
+function miniBarBounds(disp) {
+  const wa = (disp || screen.getPrimaryDisplay()).workArea;
+  const s = miniBarSettings;
+  let x, y, w, h;
+  if (s.edge === 'free' && s.free) {
+    // 拖到屏幕中间：停在原地，不参与边缘触发
+    // 高度也要留出 gap，否则窗口正好和条一样高，底部圆角会被窗口边缘裁掉一条
+    w = s.top.width; h = s.top.height + s.top.gap;
+    x = s.free.x; y = s.free.y;
+  } else if (s.edge === 'left' || s.edge === 'right') {
+    // 左右两侧：竖着的方卡片，窗口比卡片多留一个 gap，卡片展开时离边一个 gap
+    w = s.side.width + s.side.gap; h = s.side.height;
+    x = s.edge === 'left' ? wa.x + s.side.offsetX : wa.x + wa.width - w - s.side.offsetX;
+    // 整块比正中偏上 30% 条高：鼠标一般停在屏幕边缘中部，居中展开时按钮行偏下，
+    // 得往下挪才点得到；上移之后鼠标轻轻右移就落在四个按钮那一行
+    y = Math.round(wa.y + (wa.height - h) / 2 - h * 0.3) + s.side.offsetY;
+  } else {
+    w = s.top.width; h = s.top.height + s.top.gap;
+    x = Math.round(wa.x + (wa.width - w) / 2) + s.top.offsetX;
+    y = wa.y + s.top.offsetY;
+  }
+  x = mbClamp(x, wa.x, wa.x + Math.max(0, wa.width - w), x);
+  y = mbClamp(y, wa.y, wa.y + Math.max(0, wa.height - h), y);
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(w), height: Math.round(h), wa };
+}
+
+function applyMiniBarMouse(ignore) {
+  if (!miniBar || miniBar.isDestroyed()) return;
+  try {
+    if (ignore) miniBar.setIgnoreMouseEvents(true, { forward: true });
+    else miniBar.setIgnoreMouseEvents(false);
+  } catch (e) {
+    try { miniBar.setIgnoreMouseEvents(!!ignore); } catch (e2) { /* ignore */ }
+  }
+}
+
+function createMiniBar() {
+  if (miniBar && !miniBar.isDestroyed()) return miniBar;
+  const b = miniBarBounds();
+  miniBar = new BrowserWindow({
+    width: b.width,
+    height: b.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    thickFrame: false,          // 去掉透明窗口背后那层隐形 thickframe，避免前后台切换闪一帧
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    focusable: false,
+    show: false,
+    // 不设最小尺寸：Chromium 默认会把小窗撑大
+    minWidth: 1,
+    minHeight: 1,
+    webPreferences: {
+      preload: path.join(__dirname, 'mini-player-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true
+    }
+  });
+  miniBar.setMenuBarVisibility(false);
+  miniBar.removeMenu();
+  // Windows/Chromium 对无边框透明窗有一个 ~64px 的最小窗口高度地板（构造里的 minHeight:1 不生效），
+  // 这里显式再压一次；压不下去的话条就按 64 设计（否则内容会被裁掉）。
+  try { miniBar.setMinimumSize(1, 1); } catch (e) {}
+  miniBar.setAlwaysOnTop(true, 'screen-saver');
+  miniBar.loadFile(path.join(__dirname, 'mini-bar.html'));
+  miniBar.on('closed', () => { miniBar = null; });
+  return miniBar;
+}
+
+// 展开/收回：窗口不动，只切渲染端 class，动画是 CSS transform（GPU 合成，稳定 60fps）
+function expandMiniBar(forceMs) {
+  if (!miniBar || miniBar.isDestroyed() || miniBarExpanded) return;
+  miniBarExpanded = true;
+  miniBarLeaveAt = 0;
+  // 先关穿透再通知：否则条滑出的头几帧鼠标落不上来，按钮点不到
+  applyMiniBarMouse(false);
+  if (forceMs) miniBarForceUntil = Date.now() + forceMs;
+  else miniBarForceUntil = Math.max(miniBarForceUntil, Date.now() + 500);   // 展开后 0.5s 内不收回
+  try { miniBar.webContents.send('mini-bar-expanded', true); } catch (e) { /* ignore */ }
+}
+
+function collapseMiniBar(force) {
+  if (!miniBar || miniBar.isDestroyed() || !miniBarExpanded) return;
+  // 拖动中、设置面板预览中都不收（用户要一边调一边看）
+  if (!force && (miniBarDrag || miniBarPreview)) return;
+  miniBarExpanded = false;
+  miniBarLeaveAt = 0;
+  miniBarCoolUntil = Date.now() + 300;   // 冷却：防止"收回→贴边又展开"的死循环抖动
+  miniBarForceUntil = 0;
+  try { miniBar.webContents.send('mini-bar-expanded', false); } catch (e) { /* ignore */ }
+  // 条开始往窗口外收，立刻恢复穿透：留下可点的空窗口会把桌面点击吃掉
+  applyMiniBarMouse(true);
+}
+
+function miniBarTick() {
+  if (!miniBar || miniBar.isDestroyed()) { stopMiniBarTick(); return; }
+  // 注意：这里不能因为 isVisible() 为假就停表。showInactive() 之后窗口映射到屏幕要一两帧，
+  // 首个 tick 撞上 False 就把定时器永久停掉，表现是"第一次唤出没反应，要再点一次才好"。
+  if (!miniBar.isVisible()) return;
+  if (miniBarDrag) return;          // 拖动期间不动
+  if (miniBarResize) return;        // 拉尺寸期间不动
+  if (miniBarPreview) return;       // 设置面板打开：常驻，别自动收
+  const s = miniBarSettings;
+  const b = miniBarBounds();
+  const pt = screen.getCursorScreenPoint();
+  if (!miniBarExpanded) {
+    if (s.edge === 'free') return;  // 自由位置：常显，不靠边缘触发
+    if (Date.now() < miniBarCoolUntil) return;   // 刚收回，别在半秒内又展开（否则贴边会抽搐）
+    const band = Math.max(4, s.peek);
+    if (s.edge === 'top') {
+      if (pt.y <= b.wa.y + band && pt.x >= b.x - 40 && pt.x <= b.x + b.width + 40) expandMiniBar();
+    } else if (s.edge === 'left') {
+      if (pt.x <= b.wa.x + band && pt.y >= b.y - 30 && pt.y <= b.y + b.height + 30) expandMiniBar();
+    } else {
+      if (pt.x >= b.wa.x + b.wa.width - band && pt.y >= b.y - 30 && pt.y <= b.y + b.height + 30) expandMiniBar();
+    }
+    return;
+  }
+  // 展开态：光标离开条体后等 1 秒再收回，中途挪回来就取消计时
+  if (Date.now() < miniBarForceUntil) { miniBarLeaveAt = 0; return; }
+  if (s.edge === 'free') return;
+  const pad = 12;   // 边界放宽到 12px：光标停在条边缘那几像素时不再被判成"离开"
+  // 用窗口的「实际」bounds 判断，而不是 miniBarBounds() 算出来的理论位置：
+  // 拖动/换边后两者会差几像素，理论位置偏了就会出现"鼠标明明在条上却被判成离开，
+  // 一收回去又因为贴着边立刻展开"，表现就是条在边上抖个不停。
+  let wb = b;
+  try { if (miniBar && !miniBar.isDestroyed()) wb = miniBar.getBounds(); } catch (err) { /* ignore */ }
+  const inside = pt.x >= wb.x - pad && pt.x <= wb.x + wb.width + pad
+    && pt.y >= wb.y - pad && pt.y <= wb.y + wb.height + pad;
+  if (inside) { miniBarLeaveAt = 0; return; }
+  if (!miniBarLeaveAt) miniBarLeaveAt = Date.now();
+  if (Date.now() - miniBarLeaveAt >= MINI_BAR_HIDE_DELAY) collapseMiniBar();
+}
+
+function startMiniBarTick() {
+  if (miniBarTickTimer) return;
+  miniBarTickTimer = setInterval(miniBarTick, 50);
+}
+
+function stopMiniBarTick() {
+  if (miniBarTickTimer) { clearInterval(miniBarTickTimer); miniBarTickTimer = null; }
+}
+
+// ---------- 拖动 + 边缘吸附 ----------
+// 窗口 movable:false + focusable:false，走不了系统的窗口拖动，只能自己拿光标坐标挪窗口。
+function startMiniBarDrag() {
+  if (!miniBar || miniBar.isDestroyed() || miniBarDrag) return;
+  const pt = screen.getCursorScreenPoint();
+  const b = miniBar.getBounds();
+  if (!miniBarExpanded) expandMiniBar();
+  miniBarDrag = { offsetX: pt.x - b.x, offsetY: pt.y - b.y, width: b.width, height: b.height, timer: null };
+  applyMiniBarMouse(false);
+  miniBarDrag.timer = setInterval(() => {
+    if (!miniBarDrag || !miniBar || miniBar.isDestroyed()) return;
+    const p = screen.getCursorScreenPoint();
+    const wa = screen.getPrimaryDisplay().workArea;
+    const w = miniBarDrag.width, h = miniBarDrag.height;
+    // 拖动时把窗口夹在工作区内：拖到屏幕边缘就顶住，不会一半飞出去
+    const x = Math.min(wa.x + wa.width - w, Math.max(wa.x, Math.round(p.x - miniBarDrag.offsetX)));
+    const y = Math.min(wa.y + wa.height - h, Math.max(wa.y, Math.round(p.y - miniBarDrag.offsetY)));
+    try {
+      miniBar.setBounds({ x, y, width: w, height: h });
+    } catch (e) { /* ignore */ }
+  }, 16);
+}
+
+function endMiniBarDrag() {
+  if (!miniBarDrag) return;
+  clearInterval(miniBarDrag.timer);
+  miniBarDrag = null;
+  snapMiniBarToEdge();
+}
+
+// ---------- 边缘拉伸 ----------
+// 条没有系统边框，右键设置里只能填数字；这里让用户直接拖右边/底边改宽高。
+// 顶部改宽时把 offsetX 补一半，保持右边缘跟着光标走（否则居中重排会让右边跑掉）。
+let miniBarResize = null;
+
+function startMiniBarResize(dir) {
+  if (!miniBar || miniBar.isDestroyed() || miniBarResize) return;
+  if (!miniBarExpanded) expandMiniBar(900);
+  const pt = screen.getCursorScreenPoint();
+  const st = miniBarSettings;
+  const isSide = st.edge === 'left' || st.edge === 'right';
+  miniBarResize = {
+    // 记下按的是哪条边：r=靠屏幕内侧的右边 / l=右边那条边 / b=底边 / br=右下角
+    dir: ['r', 'l', 'b', 'br'].includes(dir) ? dir : 'br',
+    startX: pt.x,
+    startY: pt.y,
+    baseW: isSide ? st.side.width : st.top.width,
+    baseH: isSide ? st.side.height : st.top.height,
+    baseOx: st.top.offsetX,
+    baseOy: st.side.offsetY,
+    timer: null
+  };
+  miniBarResize.timer = setInterval(resizeMiniBarTick, 16);
+}
+
+function resizeMiniBarTick() {
+  if (!miniBarResize || !miniBar || miniBar.isDestroyed()) return;
+  const p = screen.getCursorScreenPoint();
+  const r = miniBarResize;
+  const dx = p.x - r.startX;
+  const dy = p.y - r.startY;
+  const st = miniBarSettings;
+  const isSide = st.edge === 'left' || st.edge === 'right';
+  if (isSide) {
+    if (r.dir !== 'b') {
+      const delta = st.edge === 'right' ? -dx : dx;
+      st.side.width = Math.round(mbClamp(r.baseW + delta, 180, 480, 480));
+    }
+    if (r.dir !== 'r' && r.dir !== 'l') {
+      st.side.height = Math.round(mbClamp(r.baseH + dy, 128, 178, 178));
+      // 侧边卡片的 y 是"居中再上移 30% 条高"，高度一变顶边会跟着动；
+      // 拖底边时补掉这段位移，让上边缘钉住、只往下长
+      st.side.offsetY = Math.round(r.baseOy + (st.side.height - r.baseH) * 0.8);
+    }
+  } else {
+    if (r.dir !== 'b') {
+      const w = Math.round(mbClamp(r.baseW + dx * (r.dir === 'l' ? -1 : 1), 470, 760, 760));
+      st.top.width = w;
+      // 拖右边：左端钉住；拖左边：右端钉住
+      st.top.offsetX = Math.round(r.baseOx + (r.dir === 'l' ? -(w - r.baseW) : (w - r.baseW)) / 2);
+    }
+    if (r.dir !== 'r' && r.dir !== 'l') {
+      st.top.height = Math.round(mbClamp(r.baseH + dy, 64, 97, 64));
+    }
+  }
+  const nb = miniBarBounds();
+  try { miniBar.setBounds({ x: nb.x, y: nb.y, width: nb.width, height: nb.height }); } catch (e) { /* ignore */ }
+  try { miniBar.webContents.send('mini-bar-settings', miniBarSettings); } catch (e) { /* ignore */ }
+}
+
+function endMiniBarResize() {
+  if (!miniBarResize) return;
+  clearInterval(miniBarResize.timer);
+  miniBarResize = null;
+  try { if (miniBar && !miniBar.isDestroyed()) miniBar.webContents.send('mini-bar-settings', miniBarSettings); } catch (e) { /* ignore */ }
+  pushMiniBarConfig();
+  applyMiniBarMouse(false);
+}
+
+function snapMiniBarToEdge() {
+  if (!miniBar || miniBar.isDestroyed()) return;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const b = miniBar.getBounds();
+  const s = miniBarSettings;
+  const near = 48;
+  // 允许窗口在拖动时被拖出屏幕，松手时「超出」的那条边按 0 距离算，否则会出现
+  // 明明顶到屏幕最上面、却因为 y 是负数而判定成「离三边都远」→ 停在半空不吸附
+  const dTop = Math.max(0, b.y - wa.y);
+  const dLeft = Math.max(0, b.x - wa.x);
+  const dRight = Math.max(0, wa.x + wa.width - (b.x + b.width));
+  const minD = Math.min(dTop, dLeft, dRight);
+  // 记住"松手时条在哪"，换成对应形态后不要再回到默认居中位置：
+  // 用条的中心点对齐，尺寸从横条变竖卡（或反过来）时不会突然跳一大截。
+  const cx = b.x + b.width / 2;
+  const cy = b.y + b.height / 2;
+  if (minD <= near) {
+    if (minD === dTop) {
+      s.edge = 'top'; s.free = null;
+      const w = s.top.width;
+      s.top.offsetX = Math.round(mbClamp(cx - (wa.x + wa.width / 2), -1400, 1400, 0));
+    } else {
+      s.edge = minD === dLeft ? 'left' : 'right';
+      s.free = null;
+      const h = s.side.height;
+      // 侧边的基准位置=居中再上移 30% 条高，跟 miniBarBounds 里的算法保持一致
+      s.side.offsetY = Math.round(mbClamp(cy - (wa.y + wa.height / 2 - h * 0.3), -800, 800, 0));
+    }
+  } else {
+    // 离三边都远：停在原地（常显），下次拖还能继续挪
+    s.edge = 'free';
+    s.free = { x: b.x, y: b.y };
+  }
+  const nb = miniBarBounds();
+  try { miniBar.setBounds({ x: nb.x, y: nb.y, width: nb.width, height: nb.height }); } catch (e) {}
+  applyMiniBarMouse(false);
+  pushMiniBarConfig();
+}
+
+// 设置面板打开时让条常驻预览；关掉面板再恢复正常自动收起
+function setMiniBarPreview(on) {
+  const want = !!on;
+  if (want) {
+    if (!miniBarVisible()) showMiniBar();
+    miniBarPreview = true;
+    miniBarForceUntil = 0;
+    if (!miniBarExpanded) expandMiniBar();
+  } else {
+    miniBarPreview = false;
+    miniBarForceUntil = 0;
+    if (miniBarExpanded) collapseMiniBar(true);
+  }
+}
+
+// 配置变化：条渲染端要跟着改样式，主窗口要负责落盘（主进程不碰 config.json，避免和渲染端抢写）
+function pushMiniBarConfig() {
+  if (miniBar && !miniBar.isDestroyed()) {
+    try { miniBar.webContents.send('mini-bar-settings', miniBarSettings); } catch (e) { /* ignore */ }
+  }
+  if (win && !win.isDestroyed()) {
+    try { win.webContents.send('mini-bar-config', miniBarSettings); } catch (e) { /* ignore */ }
+  }
+}
+
+// 注：曾做过「主窗口往条的位置缩小+淡出再最小化」的动画，实测动画收尾后系统最小化
+// 又从条的位置缩向任务栏，观感是"先往上收一下又往下收"，已按用户要求去掉。
+
+
+// 主窗口/设置面板改设置：几何立刻重排，样式发给条自己应用
+function applyMiniBarSettings(raw) {
+  miniBarSettings = normalizeMiniBarSettings(raw);
+  if (miniBar && !miniBar.isDestroyed()) {
+    const b = miniBarBounds();
+    try {
+      miniBar.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+      // 透明窗口在 show 之前/之后改尺寸，Chromium 的视口尺寸偶尔不跟着更新，
+      // 表现就是「窗口是 244×190，页面却还按 520×64 排版，卡片只露出顶上一条」。
+      miniBar.setContentSize(b.width, b.height);
+    } catch (e) {}
+    try { miniBar.webContents.send('mini-bar-settings', miniBarSettings); } catch (e) { /* ignore */ }
+    // 预览期间重排尺寸/换边后，条要保持展开，否则用户看不到调的结果
+    if (miniBarPreview && !miniBarExpanded) expandMiniBar();
+  }
+  return miniBarSettings;
+}
+
+function showMiniBar() {
+  try {
+    const mb = createMiniBar();
+    miniBarExpanded = false;
+    miniBarForceUntil = 0;
+    const place = () => {
+      if (!mb || mb.isDestroyed()) return;
+      const b = miniBarBounds();
+      // 构造参数会被 Windows 膨胀几个像素；setBounds 才是权威值，加载完再校准一次
+      try { mb.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }); mb.setContentSize(b.width, b.height); } catch (e) {}
+      applyMiniBarMouse(!miniBarExpanded);
+    };
+    place();
+    const push = () => {
+      if (!mb || mb.isDestroyed()) return;
+      if (latestMiniTheme) mb.webContents.send('mini-theme', latestMiniTheme);
+      mb.webContents.send('mini-state', latestPlayerState);
+      mb.webContents.send('mini-bar-settings', miniBarSettings);
+      const cur = lastLyricData && lastLyricData.current;
+      if (cur || (lastLyricData && lastLyricData.next)) {
+        mb.webContents.send('mini-bar-lyric', { cur: cur || '', next: (lastLyricData && lastLyricData.next) || '', idx: (lastLyricData && lastLyricData.lineIndex) });
+      }
+      mb.webContents.send('mini-bar-expanded', false);
+      place();
+    };
+    if (mb.webContents.isLoading()) mb.webContents.once('did-finish-load', push);
+    else push();
+    mb.showInactive();          // 不抢焦点：不打断用户正在打字的窗口
+    place();
+    startMiniBarTick();
+    setTimeout(startMiniBarTick, 200);   // showInactive 映射完成前首个 tick 可能读到不可见，补启一次保险
+    // 窗口第一次真正映射到屏幕之后再校准一次几何：hidden 状态下 setBounds 只改了窗口矩形，
+    // Chromium 的视口仍然停在构造时的尺寸（顶部条 520×64），左右卡片就会被裁成一条。
+    setTimeout(place, 300);
+    // 首次露面先滑出一次再收回：让用户看到条停在哪、长什么样
+    setTimeout(() => {
+      if (!miniBar || miniBar.isDestroyed() || !miniBarVisible()) return;
+      expandMiniBar(1600);
+    }, 350);
+    return true;
+  } catch (e) {
+    console.error('显示悬浮条失败:', e);
+    return false;
+  }
+}
+
+function hideMiniBar() {
+  stopMiniBarTick();
+  if (miniBarDrag) { clearInterval(miniBarDrag.timer); miniBarDrag = null; }
+  if (miniBarResize) { clearInterval(miniBarResize.timer); miniBarResize = null; }
+  miniBarPreview = false;
+  miniBarExpanded = false;
+  miniBarForceUntil = 0;
+  if (miniBar && !miniBar.isDestroyed()) {
+    applyMiniBarMouse(true);
+    // 收起态窗口已经在屏幕内但内容全部移出，hide() 不会露脸，也就不存在首帧闪烁
+    try { miniBar.hide(); } catch (e) {}
+  }
+}
+
+function miniBarVisible() {
+  return !!(miniBar && !miniBar.isDestroyed() && miniBar.isVisible());
+}
+
 // 媒体键（键盘上的 ⏯ / ⏮ / ⏭ / 耳机线控 / 罗技 G913 这类多媒体按键）
 // 两条路并存：
 //  1) globalShortcut 抢 MediaPlayPause / MediaNextTrack / MediaPreviousTrack —— 不依赖焦点、
@@ -1832,6 +2306,12 @@ app.whenReady().then(() => {
     if (cfg && cfg.settings && typeof cfg.settings.closeToTray === 'boolean') {
       closeToTray = cfg.settings.closeToTray;
     }
+    // 悬浮条设置在主进程也要有一份：宽度/停靠边/偏移要用来摆窗口，autoStart 要在这里决定是否开启
+    if (cfg && cfg.settings && cfg.settings.miniBar) {
+      const s = normalizeMiniBarSettings(cfg.settings.miniBar);
+      miniBarSettings = s;
+      if (s.autoStart) setTimeout(() => { try { showMiniBar(); } catch (e) { /* ignore */ } }, 1500);
+    }
   } catch (e) { /* ignore */ }
   createWindow();
   createTray();
@@ -1853,6 +2333,9 @@ app.on('will-quit', () => {
   if (mediaKeyRetryTimer) { clearInterval(mediaKeyRetryTimer); mediaKeyRetryTimer = null; }
   if (miniPlayer && !miniPlayer.isDestroyed()) miniPlayer.destroy();
   miniPlayer = null;
+  stopMiniBarTick();
+  if (miniBar && !miniBar.isDestroyed()) miniBar.destroy();
+  miniBar = null;
 });
 
 // ---------- IPC ----------
@@ -1908,6 +2391,10 @@ ipcMain.on('player-state', (e, state) => {
     if (lyricRemoteWin && !lyricRemoteWin.isDestroyed()) {
       lyricRemoteWin.webContents.send('remote-state', latestPlayerState);
     }
+    // 顶部贴边条：只要窗口活着就推（隐藏时再显示不会出现空白首帧）
+    if (miniBar && !miniBar.isDestroyed()) {
+      miniBar.webContents.send('mini-state', latestPlayerState);
+    }
   }
   updateThumbar(!!(state && state.playing), !!(state && state.fav));
 });
@@ -1928,15 +2415,81 @@ ipcMain.on('mini-theme', (e, theme) => {
     if (miniPlayer && !miniPlayer.isDestroyed()) {
       miniPlayer.webContents.send('mini-theme', theme);
     }
+    if (miniBar && !miniBar.isDestroyed()) {
+      miniBar.webContents.send('mini-theme', theme);
+    }
   }
 });
 ipcMain.on('mini-close', () => hideMiniPlayer());
 ipcMain.on('mini-show-main', () => {
   // 点的是小窗内部的海报键（不是外部区域）：主窗口聚焦引发的 blur 不收起小窗
   miniBlurGuardUntil = Date.now() + 1500;
+  // 从顶部条回主界面时把条收掉，避免两个窗口一起占屏幕
+  hideMiniBar();
   showWindow();
 });
 ipcMain.on('mini-quit', () => { isQuitting = true; app.quit(); });
+
+// 播放器标题栏的「悬浮条」入口：
+//   未开启 → 显示悬浮条，主窗口直接最小化（不再做"往上收"的动画：实测动画结束后系统
+//            自己的最小化又从条的位置缩向任务栏，观感是"先往上收一下、又往下收"）
+//   已开启 → 收起悬浮条并叫回主窗口
+ipcMain.on('mini-bar-toggle', (e, opts) => {
+  if (miniBarVisible()) {
+    hideMiniBar();
+    showWindow();
+    return;
+  }
+  showMiniBar();
+  if (!miniBarSettings.coexist) {
+    setTimeout(() => { try { if (win && !win.isDestroyed()) win.minimize(); } catch (err) {} }, 90);
+  }
+});
+ipcMain.on('mini-bar-close', () => { hideMiniBar(); });
+
+// 拖动 / 边缘吸附
+ipcMain.on('mini-bar-drag-start', () => startMiniBarDrag());
+ipcMain.on('mini-bar-drag-end', () => endMiniBarDrag());
+// 边缘拉伸
+ipcMain.on('mini-bar-resize-start', (e, dir) => startMiniBarResize(dir));
+ipcMain.on('mini-bar-resize-end', () => endMiniBarResize());
+
+// 状态查询（界面按钮文案 / 调试用）
+ipcMain.handle('mini-bar-debug', () => ({
+  visible: miniBarVisible(),
+  expanded: miniBarExpanded,
+  preview: miniBarPreview,
+  dragging: !!miniBarDrag,
+  edge: miniBarSettings.edge,
+  showLyrics: miniBarSettings.showLyrics,
+  bounds: (miniBar && !miniBar.isDestroyed()) ? miniBar.getBounds() : null
+}));
+
+// 设置面板打开期间让悬浮条常驻预览，关面板再恢复自动收起
+ipcMain.on('mini-bar-preview', (e, on) => setMiniBarPreview(on));
+
+// 悬浮条设置：渲染端改一项就发一次（几何立刻重排，样式由条自己应用）
+ipcMain.on('mini-bar-settings', (e, s) => { applyMiniBarSettings(s); });
+
+// 条页面加载完主动握手：补发一份完整状态，避免首屏空着
+ipcMain.on('mini-bar-ready', () => {
+  if (!miniBar || miniBar.isDestroyed()) return;
+  if (latestMiniTheme) miniBar.webContents.send('mini-theme', latestMiniTheme);
+  miniBar.webContents.send('mini-state', latestPlayerState);
+  miniBar.webContents.send('mini-bar-settings', miniBarSettings);
+  const cur = lastLyricData && lastLyricData.current;
+  if (cur) miniBar.webContents.send('mini-bar-lyric', { cur, next: (lastLyricData && lastLyricData.next) || '', idx: (lastLyricData && lastLyricData.lineIndex) });
+  miniBar.webContents.send('mini-bar-expanded', !!miniBarExpanded);
+});
+
+// 歌词行 → 条（只在主界面推送歌词时跟着走；桌面歌词关掉时主界面也会为条单独推一份）
+ipcMain.on('mini-bar-lyric', (e, data) => {
+  if (!miniBar || miniBar.isDestroyed()) return;
+  const payload = (data && typeof data === 'object')
+    ? { cur: String(data.cur || ''), next: String(data.next || ''), idx: Number(data.idx) }
+    : { cur: String(data || ''), next: '', idx: -1 };
+  miniBar.webContents.send('mini-bar-lyric', payload);
+});
 
 // 窗口控制（无边框窗口用）
 ipcMain.on('window-minimize', () => { if (win) win.minimize(); });
@@ -2117,6 +2670,41 @@ ipcMain.handle('save-lyric-offset', (e, { saveDir, artist, title, offset }) => {
   return { ok: online.saveLyricsOffset(dir, artist, title, offset) };
 });
 
+// 把歌词调速写进 .lrc 文件本身的 [offset:±毫秒] 标签（LRC 标准）：
+// 只要这个 .lrc 跟着歌走（同目录同名 / 缓存同步），换电脑、换播放器也能生效。
+// 目标优先级：歌曲同目录同名 .lrc → 渲染端给的缓存 .lrc 路径。
+ipcMain.handle('save-lyric-offset-tag', (e, { trackPath, lrcPath, offset }) => {
+  try {
+    const cands = [];
+    if (trackPath) {
+      const dir = path.dirname(trackPath);
+      const base = path.basename(trackPath, path.extname(trackPath));
+      cands.push(path.join(dir, base + '.lrc'), path.join(dir, base + '.LRC'));
+    }
+    if (lrcPath) cands.push(lrcPath);
+    const target = cands.find(p => p && fs.existsSync(p));
+    if (!target) return { ok: false, reason: 'no-lrc' };
+    const raw = fs.readFileSync(target, 'utf8');
+    const ms = Math.round(Number(offset || 0) * 1000);
+    const lines = raw.split(/\r?\n/);
+    const idx = lines.findIndex(l => /^[ \t]*\[offset:\s*[-+]?\d+\][ \t]*$/i.test(l));
+    if (Math.abs(ms) >= 1) {
+      const tag = `[offset:${ms > 0 ? '+' : ''}${ms}]`;
+      if (idx >= 0) lines[idx] = tag;
+      else lines.unshift(tag);
+    } else if (idx >= 0) {
+      lines.splice(idx, 1);           // 归零就把标签摘掉，不留 [+0] 噪音
+    } else {
+      return { ok: true, path: target, offset: 0, unchanged: true };
+    }
+    const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+    fs.writeFileSync(target, lines.join(eol), 'utf8');
+    return { ok: true, path: target, offset: ms };
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+});
+
 // 获取默认的缓存目录（封面+歌词共用）
 ipcMain.handle('get-default-dirs', () => {
   return {
@@ -2195,7 +2783,12 @@ ipcMain.handle('read-lyrics-file', (e, { filePath }) => {
       rlyric: (extra && extra.rlyric) || '',
       yrc: (extra && extra.yrc) || '',
       // 边车里存过的歌词调速（秒）：文件挪过位置也能取回
-      offset: (extra && typeof extra.offset === 'number') ? extra.offset : null
+      offset: (extra && typeof extra.offset === 'number') ? extra.offset : null,
+      // LRC 正文里的标准 [offset:±毫秒] 标签（秒）：跨设备/换播放器都能带走
+      tagOffset: (() => {
+        const m = String(lrc || '').match(/^[ \t]*\[offset:\s*([-+]?\d+)\][ \t]*$/im);
+        return m ? Math.round((parseInt(m[1], 10) / 1000) * 10) / 10 : null;
+      })()
     };
   } catch (e) {
     return { ok: false, error: e.message };

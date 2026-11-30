@@ -1583,6 +1583,12 @@
   </div>
 </div>
 <div class="window-controls">
+  <button id="btn-mini-bar" class="win-ctrl" title="缩成悬浮条（右键设置）">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2.5" y="15" width="19" height="6" rx="2.4"/>
+      <path d="M12 11V3"/><path d="M8.6 6.4 12 3l3.4 3.4"/>
+    </svg>
+  </button>
   <button id="btn-pin" class="win-ctrl" title="窗口置顶">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
   </button>
@@ -1597,6 +1603,84 @@
   </button>
 </div>
 
+<!-- 悬浮条设置（右键标题栏的条按钮弹出）：改一项立即生效，面板打开期间条常驻预览 -->
+<div id="minibar-pop" class="theme-popover settings-pop" style="width:352px;max-height:calc(100vh - 90px);overflow-y:auto" hidden>
+  <div class="theme-popover-head settings-pop-head">
+    <span>悬浮条设置</span>
+    <button class="modal-close" id="minibar-pop-close">×</button>
+  </div>
+  <div class="setting-row">
+    <span class="setting-label">停靠位置</span>
+    <div class="bg-mode-seg" id="mb-seg" style="flex:1">
+      <button type="button" data-edge="top" class="active">顶部</button>
+      <button type="button" data-edge="left">左侧</button>
+      <button type="button" data-edge="right">右侧</button>
+    </div>
+  </div>
+  <div class="setting-row" style="padding-top:0;padding-bottom:6px">
+    <span class="dim-hint" style="font-size:11px;color:var(--text-faint);line-height:1.5">按住悬浮条本体可以拖到屏幕任意位置，松手靠近上/左/右边缘会自动吸附</span>
+  </div>
+
+  <div class="mb-group-title">顶部横条</div>
+  <div class="setting-row">
+    <span class="setting-label">不透明度 <i class="dim-hint" id="mb-top-opacity-v">94%</i></span>
+    <input type="range" id="mb-top-opacity" min="35" max="100" step="1" style="flex:1">
+  </div>
+  <div class="setting-row">
+    <span class="setting-label">离顶距离 <i class="dim-hint" id="mb-top-gap-v">10</i></span>
+    <input type="range" id="mb-top-gap" min="0" max="60" step="2" style="flex:1">
+  </div>
+  <div class="setting-row">
+    <span class="setting-label">左右偏移 <i class="dim-hint" id="mb-top-ox-v">0</i></span>
+    <input type="range" id="mb-top-ox" min="-600" max="600" step="10" style="flex:1">
+  </div>
+  <div class="setting-row">
+    <span class="setting-label">上下偏移 <i class="dim-hint" id="mb-top-oy-v">0</i></span>
+    <input type="range" id="mb-top-oy" min="-400" max="400" step="10" style="flex:1">
+  </div>
+
+  <div class="mb-group-title">左右竖卡片</div>
+  <div class="setting-row">
+    <span class="setting-label">不透明度 <i class="dim-hint" id="mb-side-opacity-v">90%</i></span>
+    <input type="range" id="mb-side-opacity" min="35" max="100" step="1" style="flex:1">
+  </div>
+  <div class="setting-row">
+    <span class="setting-label">离边距离 <i class="dim-hint" id="mb-side-gap-v">0</i></span>
+    <input type="range" id="mb-side-gap" min="0" max="60" step="2" style="flex:1">
+  </div>
+  <div class="setting-row">
+    <span class="setting-label">左右偏移 <i class="dim-hint" id="mb-side-ox-v">0</i></span>
+    <input type="range" id="mb-side-ox" min="-300" max="300" step="10" style="flex:1">
+  </div>
+  <div class="setting-row">
+    <span class="setting-label">上下偏移 <i class="dim-hint" id="mb-side-oy-v">0</i></span>
+    <input type="range" id="mb-side-oy" min="-500" max="500" step="10" style="flex:1">
+  </div>
+
+  <div class="mb-group-title">外观与行为</div>
+  <div class="setting-row">
+    <span class="setting-label">底色</span>
+    <div style="display:flex;gap:6px;align-items:center">
+      <input type="color" id="mb-bg" value="#12141a" style="width:34px;height:24px;border:none;background:none;padding:0;cursor:pointer">
+      <button type="button" id="mb-bg-reset" class="lo-btn" title="跟随主题底色" style="padding:3px 8px">跟随主题</button>
+    </div>
+  </div>
+  <div class="setting-row">
+    <span class="setting-label">条上显示歌词</span>
+    <input type="checkbox" id="mb-lyrics">
+  </div>
+  <div class="setting-row">
+    <span class="setting-label">启动时自动开启</span>
+    <input type="checkbox" id="mb-autostart">
+  </div>
+  <div class="setting-row">
+    <span class="setting-label">与主界面共存<i class="dim-hint">不收起主窗</i></span>
+    <input type="checkbox" id="mb-coexist">
+  </div>
+  <div class="setting-row" style="padding-bottom:0">
+    <button type="button" id="mb-toggle" class="lo-btn" style="flex:1;padding:7px 0">显示 / 收起悬浮条</button>
+  </div>
+</div>
 <script src="app.js"></script>
 </body>
 </html>

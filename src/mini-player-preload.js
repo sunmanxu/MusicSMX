@@ -20,7 +20,30 @@ try {
     showMain: () => ipcRenderer.send('mini-show-main'),
     quit: () => ipcRenderer.send('mini-quit'),
     // 收起小窗
-    close: () => ipcRenderer.send('mini-close')
+    close: () => ipcRenderer.send('mini-close'),
+    // 收起顶部贴边条（与托盘小窗的 close 分开，否者会互相误关）
+    closeBar: () => ipcRenderer.send('mini-bar-close'),
+    // 悬浮条自身的设置（宽度/透明度/底色/停靠边/歌词开关）
+    onBarSettings: (cb) => {
+      if (typeof cb !== 'function') return;
+      ipcRenderer.on('mini-bar-settings', (_e, s) => cb(s));
+    },
+    // 展开 / 收起（主进程判光标位置，渲染端只负责 CSS 动画）
+    onBarExpanded: (cb) => {
+      if (typeof cb !== 'function') return;
+      ipcRenderer.on('mini-bar-expanded', (_e, on) => cb(!!on));
+    },
+    onBarLyric: (cb) => {
+      if (typeof cb !== 'function') return;
+      ipcRenderer.on('mini-bar-lyric', (_e, text) => cb(text));
+    },
+    barReady: () => ipcRenderer.send('mini-bar-ready'),
+    // 拖动：窗口没有系统边框，按下后由主进程按光标位置摆窗口，松手吸附到最近边缘
+    dragStart: () => ipcRenderer.send('mini-bar-drag-start'),
+    dragEnd: () => ipcRenderer.send('mini-bar-drag-end'),
+    // 边缘拉伸：dir = 'w' 改宽 / 'h' 改高 / 'both' 两个一起
+    resizeStart: (dir) => ipcRenderer.send('mini-bar-resize-start', dir),
+    resizeEnd: () => ipcRenderer.send('mini-bar-resize-end')
   });
 } catch (e) {
   console.error('[mini] preload 失败:', e);

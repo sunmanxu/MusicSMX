@@ -64,6 +64,7 @@ try {
     saveCover: (dataUrl, saveDir, artist, title) => ipcRenderer.invoke('save-cover', { dataUrl, saveDir, artist, title }),
     saveLyrics: (lrc, saveDir, artist, title, meta) => ipcRenderer.invoke('save-lyrics', { lrc, saveDir, artist, title, meta }),
     saveLyricOffset: (payload) => ipcRenderer.invoke('save-lyric-offset', payload || {}),
+    saveLyricOffsetTag: (payload) => ipcRenderer.invoke('save-lyric-offset-tag', payload || {}),
     pickDir: () => ipcRenderer.invoke('pick-dir'),
     dirname: dirname,
     showItemInFolder: (p) => ipcRenderer.invoke('show-item-in-folder', p),
@@ -100,6 +101,21 @@ try {
     updatePlayerState: (state) => ipcRenderer.send('player-state', state),
     // 主题变量推给托盘迷你窗（accent/底色/文字色，主进程缓存并转发）
     setMiniTheme: (theme) => ipcRenderer.send('mini-theme', theme),
+    // 顶部悬浮条：显示/收起（默认会把主窗口最小化，设置里"与主界面共存"则保留）
+    toggleMiniBar: (opts) => ipcRenderer.send('mini-bar-toggle', opts || {}),
+    // 悬浮条设置：顶部/侧边各一套参数，改一项发一次
+    setMiniBarSettings: (s) => ipcRenderer.send('mini-bar-settings', s),
+    // 设置面板打开/关闭时让条常驻预览（否则鼠标一离开就自动收起，调什么都看不见）
+    setMiniBarPreview: (on) => ipcRenderer.send('mini-bar-preview', !!on),
+    // 拖动吸附后主进程会把新配置回推过来，主窗口负责写进 config.json
+    onMiniBarConfig: (cb) => {
+      if (typeof cb !== 'function') return;
+      ipcRenderer.on('mini-bar-config', (_e, s) => cb(s));
+    },
+    // 悬浮条状态（是否可见/展开/预览/拖动中，以及窗口 bounds）
+    miniBarState: () => ipcRenderer.invoke('mini-bar-debug'),
+    // 悬浮条上的一行歌词（桌面歌词关着时，主界面单独为条推一份当前行）
+    sendMiniBarLyric: (cur, next, idx) => ipcRenderer.send('mini-bar-lyric', { cur: String(cur || ''), next: String(next || ''), idx: Number(idx) }),
     // 同步「关闭按钮 → 最小化到托盘 / 直接退出」
     setCloseToTray: (enabled) => ipcRenderer.send('set-close-to-tray', enabled),
     getAutostart: () => ipcRenderer.invoke('get-autostart'),

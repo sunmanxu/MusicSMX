@@ -340,6 +340,19 @@ const S = {
     fixedTracks: {},  // 已自动修复的歌曲路径 -> 修复时间戳
     lockedTracks: {},  // 已锁定的歌曲路径 -> 锁定时间戳（自动修复时跳过）
     renameFormat: 'artist-title-album', // 三合一同步里重命名文件名的格式：artist-title-album | title-artist-album | artist-album-title（记住用户选择）
+    // 置顶悬浮条（2026-11-30）：点标题栏的条按钮把播放器缩成一条贴边悬浮条。
+    // 顶部横条与左右竖卡片各存一套尺寸/透明度/偏移；几何由主进程摆窗口，这里做设置界面的真源。
+    miniBar: {
+      edge: 'top',        // 停靠边：top / left / right（拖到屏幕中间时是 free，见 free）
+      top: { width: 760, height: 97, opacity: 0.94, gap: 0, offsetX: 0, offsetY: 0 },
+      side: { width: 480, height: 178, opacity: 0.9, gap: 0, offsetX: 0, offsetY: 0 },
+      bgColor: '',        // 自定义底色（空 = 跟随主题）
+      showLyrics: false,  // 条上第二行显示当前歌词（否则显示歌手）
+      autoStart: false,   // 启动软件就自动开悬浮条
+      coexist: false,     // 与主界面共存（不收起主窗口）
+      peek: 6,            // 边缘触发带宽度（px）
+      free: null          // 拖到屏幕中间时的固定坐标 {x, y}
+    },
     syncFillAlbum: true,   // 三合一同步窗口：补全缺失专辑 勾选默认态（记住用户选择）
     syncRename: true,      // 三合一同步窗口：同步至源文件名 勾选默认态
     syncWriteTags: true,   // 三合一同步窗口：写入文件标签 勾选默认态
@@ -4190,6 +4203,13 @@ function reportPlayerState() {
       fav: !!(t && S.favorites.has(t.path)),   // 小窗红心用
       lyric: (S.settings.desktopLyric || 'off') !== 'off'  // 小窗歌词键激活态用
     });
+    // 悬浮条开了歌词：播放/暂停/切歌都会走这里，顺手把当前歌词行补推一次，
+    // 免得条打开时停在"歌手名"上、要等下一句歌词才变成歌词。
+    if (S.settings.miniBar && S.settings.miniBar.showLyrics) {
+      // 内层 try：lastLyricPayload 的声明在文件靠后处，脚本初始化早期可能还没走到，
+      // 不能让它把外层 updatePlayerState 的失败兜底给带崩。
+      try { lastLyricPayload = ''; if (typeof syncDesktopLyric === 'function') syncDesktopLyric(); } catch (e2) { /* ignore */ }
+    }
   } catch (e) { /* ignore */ }
 }
 // 播放/暂停变化时的上报（任务栏图标 + 小窗）
@@ -4600,10 +4620,14 @@ async function fetchAndApplyLyrics(track, silent = false) {
       const res = await window.mb.readLyricsFile(S.localLyricsFiles.get(lyricsKey));
       if (res.ok && res.lrc && lrcTitleMatches(res.lrc, track.title)) {
         // 边车里存过这首的歌词调速：配置里按路径没记过才采用 —— 文件挪位置/换盘也能找回
-        if (typeof res.offset === 'number' && Math.abs(res.offset) > 0.001) {
+        const sideOff = (typeof res.offset === 'number') ? res.offset : null;
+        // .lrc 正文的 [offset:xx] 标签兜底：换个播放器/换台电脑只要带着这个 lrc 就认得
+        const tagOff = (typeof res.tagOffset === 'number') ? res.tagOffset : null;
+        const pickOff = (sideOff !== null && Math.abs(sideOff) > 0.001) ? sideOff : tagOff;
+        if (pickOff !== null && Math.abs(pickOff) > 0.001) {
           const m = lyricOffsetsMap();
           if (!(track.path in m)) {
-            m[track.path] = Math.round(res.offset * 10) / 10;
+            m[track.path] = Math.round(pickOff * 10) / 10;
             S.settings.lyricOffset = m[track.path];
             applyLyricOffset();
           }
@@ -7999,7 +8023,24 @@ function syncLyricOffsetToCache() {
     mb.saveLyricOffset({ saveDir: S.settings.cachePath || '', artist: t.artist, title: t.title, offset: lyricOffsetSec() });
   } catch (e) { /* ignore */ }
 }
+// 再把调速写进 .lrc 正文的 [offset:±毫秒] 标签（LRC 标准）：
+// 这份歌词只要跟着歌走（同目录同名 lrc / 缓存目录同步），换电脑、换播放器都认得。
+function syncLyricOffsetTag() {
+  try {
+    const t = S.tracks[S.current];
+    if (!t || !window.mb || typeof mb.saveLyricOffsetTag !== 'function') return;
+    const key = `${t.artist} - ${t.title}`.toLowerCase().replace(/[\\/:*?"<>|]/g, '_').trim();
+    mb.saveLyricOffsetTag({
+      trackPath: t.path,
+      lrcPath: S.localLyricsFiles.get(key) || '',
+      offset: lyricOffsetSec()
+    });
+  } catch (e) { /* ignore */ }
+}
 document.querySelectorAll('.lyric-offset .lo-btn').forEach(btn => {
+  // A+/A− 也在同一个容器里，但它们没有 data-lo；不排掉的话点字号会把
+  // 歌词偏移算成 NaN（parseFloat(undefined)），整首歌的偏移就废了
+  if (btn.dataset.lo === undefined) return;
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     const step = parseFloat(btn.dataset.lo) * LYRIC_OFFSET_STEP;
@@ -8008,6 +8049,7 @@ document.querySelectorAll('.lyric-offset .lo-btn').forEach(btn => {
     refreshLyricHighlightNow();
     saveConfig();
     syncLyricOffsetToCache();
+    syncLyricOffsetTag();
   });
 });
 // 点数值本身归零
@@ -8020,6 +8062,7 @@ document.querySelectorAll('[data-lo-val]').forEach(el => {
     refreshLyricHighlightNow();
     saveConfig();
     syncLyricOffsetToCache();
+    syncLyricOffsetTag();
     toast('本首歌词同步已复位');
   });
 });
@@ -12595,7 +12638,9 @@ function desktopQuickWords(line, nextLine) {
 
 function syncDesktopLyric() {
   if (!window.mb || typeof mb.sendLyric !== 'function') return;
-  if ((S.settings.desktopLyric || 'off') === 'off') return;
+  // 悬浮条开了「显示歌词」也要一行歌词：桌面歌词关着时同样得算这份 payload
+  const barLyric = !!(S.settings.miniBar && S.settings.miniBar.showLyrics);
+  if ((S.settings.desktopLyric || 'off') === 'off' && !barLyric) return;
   const idx = lastLyricActiveIdx;
   const line = idx >= 0 ? S.lyrics[idx] : null;
   const nextLine = idx >= 0 ? S.lyrics[idx + 1] : null;
@@ -12634,7 +12679,11 @@ function syncDesktopLyric() {
   }));
   if (key === lastLyricPayload) return;
   lastLyricPayload = key;
-  mb.sendLyric(payload);
+  if ((S.settings.desktopLyric || 'off') !== 'off') mb.sendLyric(payload);
+  // 桌面歌词开着的时候也要给悬浮条推一份：之前是 else if，桌面歌词一开条上就没词了
+  if (barLyric && typeof mb.sendMiniBarLyric === 'function') {
+    mb.sendMiniBarLyric(payload.current || '', payload.next || '', payload.lineIndex);
+  }
 }
 
 function refreshDesktopLyricUI() {
@@ -12734,7 +12783,10 @@ function setLyricOpacity(op, skipSave, mode) {
   }
 }
 let lyricOffsetSaveTimer = null;
-function setLyricOffset(px, skipSave) {
+// 注意：这里改名叫 setLyricTaskbarOffset。之前也叫 setLyricOffset，函数声明提升后
+// 把上面「歌词速度微调」的 setLyricOffset 覆盖了 —— 结果播放页/侧栏的 +/− 按钮
+// 实际调的是任务栏水平平移（还按像素取整），歌词速度完全没反应。
+function setLyricTaskbarOffset(px, skipSave) {
   const v = clampLyricOffsetNum(px);
   S.settings.lyricTaskbarOffset = v;
   const slider = $('dlm-offset');
@@ -12869,6 +12921,224 @@ $('btn-desktop-lyric').addEventListener('click', (e) => {
   placeFloatMenu(menu, $('btn-desktop-lyric'));
 });
 
+// ---------- 悬浮条入口（标题栏，置顶图钉按钮左边） ----------
+// 左键：显示/收起悬浮条（主窗口会"往里收"到条的位置再最小化）
+// 右键：弹出悬浮条设置，面板打开期间条常驻预览，改一项立即生效
+const MINI_BAR_DEFAULTS_UI = {
+  edge: 'top',
+  top: { width: 760, height: 97, opacity: 0.94, gap: 0, offsetX: 0, offsetY: 0 },
+  side: { width: 480, height: 178, opacity: 0.9, gap: 0, offsetX: 0, offsetY: 0 },
+  bgColor: '', showLyrics: false, autoStart: false, coexist: false, peek: 6, free: null
+};
+const mbQ = (sel) => Array.from(document.querySelectorAll(sel));
+const mbNum = (v, lo, hi, dflt) => { const n = Number(v); return isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt; };
+
+// 统一口径：旧配置把顶部参数平铺在根上，这里迁到 top 子对象；任何读写都先过这一层
+function normalizeMiniBarCfg(raw) {
+  const d = JSON.parse(JSON.stringify(MINI_BAR_DEFAULTS_UI));
+  if (!raw || typeof raw !== 'object') return d;
+  const edge = String(raw.edge || 'top');
+  d.edge = (edge === 'left' || edge === 'right' || edge === 'free') ? edge : 'top';
+  const t = (raw.top && typeof raw.top === 'object') ? raw.top
+    : { width: raw.width, opacity: raw.opacity, gap: raw.gap, offsetX: raw.offsetX, offsetY: raw.offsetY };
+  d.top = {
+    width: Math.round(mbNum(t.width, 470, 760, 760)),
+    height: Math.round(mbNum(t.height, 64, 97, 97)),
+    opacity: mbNum(t.opacity, 0.35, 1, 0.94),
+    gap: Math.round(mbNum(t.gap, 0, 60, 0)),
+    offsetX: Math.round(mbNum(t.offsetX, -1400, 1400, 0)),
+    offsetY: Math.round(mbNum(t.offsetY, -800, 800, 0))
+  };
+  const sd = (raw.side && typeof raw.side === 'object') ? raw.side : {};
+  d.side = {
+    width: Math.round(mbNum(sd.width, 180, 480, 480)),
+    height: Math.round(mbNum(sd.height, 128, 178, 178)),
+    opacity: mbNum(sd.opacity, 0.35, 1, 0.9),
+    gap: Math.round(mbNum(sd.gap, 0, 60, 0)),
+    offsetX: Math.round(mbNum(sd.offsetX, -900, 900, 0)),
+    offsetY: Math.round(mbNum(sd.offsetY, -800, 800, 0))
+  };
+  d.bgColor = /^#[0-9a-fA-F]{6}$/.test(String(raw.bgColor || '')) ? raw.bgColor : '';
+  d.showLyrics = !!raw.showLyrics;
+  d.autoStart = !!raw.autoStart;
+  d.coexist = !!raw.coexist;
+  d.peek = Math.round(mbNum(raw.peek, 0, 20, 6));
+  d.free = (raw.free && isFinite(raw.free.x) && isFinite(raw.free.y))
+    ? { x: Math.round(raw.free.x), y: Math.round(raw.free.y) } : null;
+  if (d.edge === 'free' && !d.free) d.edge = 'top';
+  return d;
+}
+
+function mbSettings() {
+  S.settings.miniBar = normalizeMiniBarCfg(S.settings.miniBar);
+  return S.settings.miniBar;
+}
+
+function pushMiniBarSettings(save) {
+  const s = mbSettings();
+  if (window.mb && typeof mb.setMiniBarSettings === 'function') mb.setMiniBarSettings(s);
+  // 歌词开关刚打开时，当前这一句要立刻送到条上
+  if (s.showLyrics) {
+    try { lastLyricPayload = ''; if (typeof syncDesktopLyric === 'function') syncDesktopLyric(); } catch (err) { /* ignore */ }
+  }
+  if (save) saveConfig();
+}
+
+// 滑块表：顶部横条 5 项 + 左右卡片 6 项，统一描述，绑定与回填共用
+const MB_SLIDERS = [
+  { id: 'mb-top-opacity', path: ['top', 'opacity'], label: 'mb-top-opacity-v', toSlider: (v) => Math.round(v * 100), fromSlider: (v) => Number(v) / 100, fmt: (v) => Math.round(v * 100) + '%' },
+  { id: 'mb-top-gap', path: ['top', 'gap'], label: 'mb-top-gap-v' },
+  { id: 'mb-top-ox', path: ['top', 'offsetX'], label: 'mb-top-ox-v' },
+  { id: 'mb-top-oy', path: ['top', 'offsetY'], label: 'mb-top-oy-v' },
+  { id: 'mb-side-opacity', path: ['side', 'opacity'], label: 'mb-side-opacity-v', toSlider: (v) => Math.round(v * 100), fromSlider: (v) => Number(v) / 100, fmt: (v) => Math.round(v * 100) + '%' },
+  { id: 'mb-side-gap', path: ['side', 'gap'], label: 'mb-side-gap-v' },
+  { id: 'mb-side-ox', path: ['side', 'offsetX'], label: 'mb-side-ox-v' },
+  { id: 'mb-side-oy', path: ['side', 'offsetY'], label: 'mb-side-oy-v' }
+];
+
+function syncMiniBarUI() {
+  const s = mbSettings();
+  MB_SLIDERS.forEach((it) => {
+    const val = s[it.path[0]][it.path[1]];
+    const el = $(it.id);
+    if (el) el.value = it.toSlider ? it.toSlider(val) : val;
+    const lab = $(it.label);
+    if (lab) lab.textContent = it.fmt ? it.fmt(val) : val;
+  });
+  const bg = $('mb-bg');
+  if (bg) bg.value = s.bgColor || (S.settings.bgTheme || '#12141a');
+  // 跟随主题/海报色时按钮点亮：用户能一眼看出当前是不是"跟随"状态
+  const bgReset = $('mb-bg-reset');
+  if (bgReset) bgReset.classList.toggle('on', !s.bgColor);
+  ['mb-lyrics:showLyrics', 'mb-autostart:autoStart', 'mb-coexist:coexist'].forEach((pair) => {
+    const [id, key] = pair.split(':');
+    const el = $(id); if (el) el.checked = !!s[key];
+  });
+  mbQ('#mb-seg button').forEach((b) => b.classList.toggle('active', b.dataset.edge === s.edge));
+  // 面板一打开就把「是否开着」的圆点刷准
+  refreshMiniBarOnState();
+}
+
+function openMiniBarPanel() {
+  const pop = $('minibar-pop');
+  const opening = pop.hidden;
+  $('theme-popover').hidden = true;
+  $('settings-modal').hidden = true;
+  $('desktop-lyric-menu').hidden = true;
+  if (!$('batch-menu').hidden) { $('batch-menu').hidden = true; hideMenuOverlay(); }
+  if (!opening) { pop.hidden = true; return; }
+  syncMiniBarUI();
+  placeFloatMenu(pop, $('btn-mini-bar'));
+  // 显式开预览：observer 有时序，靠它一个人不够稳（面板刚弹出来那一刻条可能已经收起了）
+  if (window.mb && typeof mb.setMiniBarPreview === 'function') mb.setMiniBarPreview(true);
+}
+
+$('btn-mini-bar').addEventListener('click', (e) => {
+  e.stopPropagation();
+  // 面板开着就关掉，避免"预览常驻"和"收起"互相打架
+  if (!$('minibar-pop').hidden) $('minibar-pop').hidden = true;
+  if (S.settings.miniBar && S.settings.miniBar.showLyrics) {
+    try { lastLyricPayload = ''; if (typeof syncDesktopLyric === 'function') syncDesktopLyric(); } catch (err) { /* ignore */ }
+  }
+  if (window.mb && typeof mb.toggleMiniBar === 'function') mb.toggleMiniBar({ returnToMain: true });
+});
+$('btn-mini-bar').addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  openMiniBarPanel();
+});
+$('minibar-pop').addEventListener('click', (e) => e.stopPropagation());
+$('minibar-pop-close').addEventListener('click', () => { $('minibar-pop').hidden = true; });
+
+// 面板开/关统一走观察器：打开时让条常驻预览，关闭时恢复"鼠标离开就收"
+const mbPopObserver = new MutationObserver(() => {
+  const open = !$('minibar-pop').hidden;
+  if (open) syncMiniBarUI();
+  if (window.mb && typeof mb.setMiniBarPreview === 'function') mb.setMiniBarPreview(open);
+});
+mbPopObserver.observe($('minibar-pop'), { attributes: true, attributeFilter: ['hidden'] });
+
+// 停靠边
+mbQ('#mb-seg button').forEach((b) => {
+  b.addEventListener('click', () => {
+    const s = mbSettings();
+    s.edge = b.dataset.edge;
+    s.free = null;
+    mbQ('#mb-seg button').forEach((x) => x.classList.toggle('active', x === b));
+    pushMiniBarSettings(true);
+  });
+});
+
+// 两组滑块：拖动实时应用，松手落盘
+MB_SLIDERS.forEach((it) => {
+  const el = $(it.id); if (!el) return;
+  el.addEventListener('input', () => {
+    const s = mbSettings();
+    s[it.path[0]][it.path[1]] = it.fromSlider ? it.fromSlider(el.value) : Number(el.value);
+    syncMiniBarUI();
+    pushMiniBarSettings(false);
+  });
+  el.addEventListener('change', () => pushMiniBarSettings(true));
+});
+
+// 底色：自定义 / 跟随主题
+$('mb-bg').addEventListener('input', () => {
+  mbSettings().bgColor = $('mb-bg').value;
+  pushMiniBarSettings(false);
+  // 选了自定义色就不再是"跟随"，把按钮的点灭掉
+  const r = $('mb-bg-reset'); if (r) r.classList.toggle('on', !mbSettings().bgColor);
+});
+$('mb-bg').addEventListener('change', () => pushMiniBarSettings(true));
+$('mb-bg-reset').addEventListener('click', () => {
+  mbSettings().bgColor = '';
+  pushMiniBarSettings(true);
+  syncMiniBarUI();
+});
+
+['mb-lyrics:showLyrics', 'mb-autostart:autoStart', 'mb-coexist:coexist'].forEach((pair) => {
+  const [id, key] = pair.split(':');
+  $(id).addEventListener('change', () => {
+    mbSettings()[key] = $(id).checked;
+    pushMiniBarSettings(true);
+  });
+});
+
+$('mb-toggle').addEventListener('click', () => {
+  if (window.mb && typeof mb.toggleMiniBar === 'function') mb.toggleMiniBar({ returnToMain: true });
+});
+
+// 悬浮条是否开着：标题栏按钮底下的小圆点、面板里的「显示/收起」按钮共用这套状态
+let miniBarOnTimer = null;
+async function refreshMiniBarOnState() {
+  if (!window.mb || typeof mb.miniBarState !== 'function') return;
+  let st = null;
+  try { st = await mb.miniBarState(); } catch (e) { return; }
+  const on = !!(st && st.visible);
+  const btn = $('btn-mini-bar');
+  if (btn) {
+    btn.classList.toggle('on', on);
+    btn.title = on ? '悬浮条已开启（点击收起，右键设置）' : '缩成悬浮条（右键设置）';
+  }
+  const tgl = $('mb-toggle');
+  if (tgl) {
+    tgl.classList.toggle('on', on);
+    tgl.textContent = on ? '悬浮条已开启 · 点击收起' : '显示悬浮条';
+  }
+}
+
+// 拖动吸附后主进程回推新配置：这里落到 S.settings 并写盘（不要再发回去，避免来回打）
+if (window.mb && typeof mb.onMiniBarConfig === 'function') {
+  mb.onMiniBarConfig((cfg) => {
+    S.settings.miniBar = normalizeMiniBarCfg(cfg);
+    syncMiniBarUI();
+    saveConfig();
+  });
+}
+// 状态圆点：点完立刻刷一次，之后低频兜底（拖拽/吸附/主窗最小化都会改 visible）
+refreshMiniBarOnState();
+if (!miniBarOnTimer) miniBarOnTimer = setInterval(refreshMiniBarOnState, 1500);
+$('btn-mini-bar').addEventListener('click', () => setTimeout(refreshMiniBarOnState, 300));
+$('mb-toggle').addEventListener('click', () => setTimeout(refreshMiniBarOnState, 300));
 // 模式三档：点一下立刻切换，菜单保持打开（方便接着调字号/颜色）
 document.querySelectorAll('#desktop-lyric-menu .dlm-modes button[data-mode]').forEach(el => {
   el.addEventListener('click', (e) => {
@@ -12994,7 +13264,7 @@ if ($('dlm-opacity')) {
 }
 // 水平平移滑块（仅任务栏模式显示；拖动实时生效，260ms 防抖落盘）
 if ($('dlm-offset')) {
-  $('dlm-offset').addEventListener('input', (e) => setLyricOffset(Number(e.target.value)));
+  $('dlm-offset').addEventListener('input', (e) => setLyricTaskbarOffset(Number(e.target.value)));
   $('dlm-offset').addEventListener('click', (e) => e.stopPropagation());
 }
 function refreshLyricOffsetUI() {
@@ -13148,7 +13418,7 @@ syncLyricStyleUI();
 // 点击别处关掉浮层（浮层家族统一规则）——必须挂**捕获阶段**：大量自绘控件
 // （搜索栏、歌曲行、播放键等）在冒泡阶段 stopPropagation，冒泡监听收不到那些
 // 点击，浮层就"点别处不缩回"；捕获监听先于一切 stopPropagation 执行，无死角。
-const POPOVER_IDS = ['theme-popover', 'desktop-lyric-menu', 'settings-modal', 'batch-menu', 'sort-menu'];
+const POPOVER_IDS = ['theme-popover', 'desktop-lyric-menu', 'settings-modal', 'batch-menu', 'sort-menu', 'minibar-pop'];
 // 右键菜单家族（fixed 定位、z-index 2600 统一层级，见 style.css）
 const RIGHT_MENU_IDS = ['context-menu', 'batch-context-menu', 'placeholder-ctx-menu', 'album-online-menu', 'radio-context-menu', 'recycle-context-menu', 'online-track-menu', 'folder-ctx-menu'];
 // 互斥总闸：收起所有浮层 + 右键菜单 + 动态歌单二级菜单。
@@ -13177,6 +13447,8 @@ document.addEventListener('click', (e) => {
   if (dm && !dm.hidden && !e.target.closest('#desktop-lyric-menu') && !e.target.closest('#btn-desktop-lyric')) dm.hidden = true;
   const sp = $('settings-modal');
   if (sp && !sp.hidden && !e.target.closest('#settings-modal') && !e.target.closest('#btn-settings')) sp.hidden = true;
+  const mbp = $('minibar-pop');
+  if (mbp && !mbp.hidden && !e.target.closest('#minibar-pop') && !e.target.closest('#btn-mini-bar')) mbp.hidden = true;
   const bm = $('batch-menu');
   if (bm && !bm.hidden && !e.target.closest('#batch-menu') && !e.target.closest('#btn-batch')) {
     bm.hidden = true;
