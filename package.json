@@ -1,6 +1,6 @@
 {
   "name": "musicsmx",
-  "version": "1.2.8",
+  "version": "1.2.9",
   "description": "MusicSMX - 本地音乐播放器（Electron + 原生前端，无框架）",
   "main": "src/main.js",
   "author": "Sunman & SMX",
@@ -9,7 +9,11 @@
   "scripts": {
     "start": "electron .",
     "build": "electron-builder --win",
+    "prebuild": "npm run build:smtc",
     "build:dir": "electron-builder --win --dir",
+    "prebuild:dir": "npm run build:smtc",
+    "build:smtc": "node scripts/build-smtc.js",
+    "postinstall": "node scripts/build-smtc.js",
     "check:radios": "node scripts/check-radios.js",
     "gen:icon": "node scripts/gen-icon.js",
     "gen:thumbar": "node scripts/gen-thumbar-icons.js",

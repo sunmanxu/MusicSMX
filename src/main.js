@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const devHooks = require('./dev-hooks');
 const { scanPaths, isAudioFile, readMeta } = require('./metadata');
 const online = require('./online');
+const SmtcBridge = require('./smtc-bridge');
 
 // Windows 任务栏/窗口图标：必须显式传给 BrowserWindow，否则回落到 electron.exe 自带的
 // Electron 原子图标（用户反馈「任务栏图标跟以前不一样」就是这个原因）。
@@ -2300,6 +2301,34 @@ function scheduleMediaKeyRetry() {
   }, 20000);
 }
 
+// ---------- Windows 系统媒体会话（SMTC）桥 ----------
+// 渲染进程上报播放状态 → 主进程 → SMTC 助手进程 → Windows 媒体卡片 / DeskBox 音乐格子；
+// 反过来系统侧按下的按钮也经这里转发回渲染进程。
+let smtcBridge = null;
+
+function initSmtcBridge() {
+  if (process.platform !== 'win32' || smtcBridge) return;
+  smtcBridge = new SmtcBridge();
+  const sendToRenderer = (action, value) => {
+    if (win && !win.isDestroyed()) win.webContents.send('smtc-control', action, value);
+  };
+  smtcBridge.on('button', (button) => {
+    const map = {
+      Play: 'play',
+      Pause: 'pause',
+      Next: 'next',
+      Previous: 'previous',
+      Stop: 'stop'
+    };
+    const action = map[String(button || '')];
+    if (action) sendToRenderer(action);
+  });
+  smtcBridge.on('seek', (positionMs) => sendToRenderer('seek', positionMs));
+  smtcBridge.on('shuffle', (enabled) => sendToRenderer('shuffle', enabled));
+  smtcBridge.on('repeat', (mode) => sendToRenderer('repeat', mode));
+  smtcBridge.start();
+}
+
 app.whenReady().then(() => {
   try {
     const cfg = loadConfig();
@@ -2316,6 +2345,7 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   registerMediaKeys();
+  initSmtcBridge();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
     else showWindow();
@@ -2330,6 +2360,7 @@ app.on('window-all-closed', (e) => {
 // 退出时把全局快捷键还回去（进程结束时系统一般也会回收，但显式释放更干净）
 app.on('will-quit', () => {
   try { globalShortcut.unregisterAll(); } catch (e) { /* ignore */ }
+  if (smtcBridge) { try { smtcBridge.stop(); } catch (e) { /* ignore */ } }
   if (mediaKeyRetryTimer) { clearInterval(mediaKeyRetryTimer); mediaKeyRetryTimer = null; }
   if (miniPlayer && !miniPlayer.isDestroyed()) miniPlayer.destroy();
   miniPlayer = null;
@@ -2397,6 +2428,11 @@ ipcMain.on('player-state', (e, state) => {
     }
   }
   updateThumbar(!!(state && state.playing), !!(state && state.fav));
+});
+
+// 渲染进程上报播放状态 → Windows 媒体会话（任务栏媒体卡片 / DeskBox 音乐格子 / 媒体键）
+ipcMain.on('smtc-state', (e, state) => {
+  if (state && typeof state === 'object' && smtcBridge) smtcBridge.update(state);
 });
 
 // 迷你窗按钮 → 转发到主窗口的播放控制（复用 tray-control 通道）

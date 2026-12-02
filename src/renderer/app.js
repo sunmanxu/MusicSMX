@@ -4215,6 +4215,7 @@ function reportPlayerState() {
 // 播放/暂停变化时的上报（任务栏图标 + 小窗）
 function syncPlayerStateToShell() {
   reportPlayerState();
+  pushSmtcState(true);
   if (!('mediaSession' in navigator)) return;
   try {
     navigator.mediaSession.playbackState = S.playing ? 'playing' : 'paused';
@@ -4224,6 +4225,7 @@ function syncPlayerStateToShell() {
 let lastPositionStateAt = 0;
 // 更新系统媒体浮层显示的歌名/歌手/封面
 function updateMediaSessionMeta() {
+  pushSmtcState(true);
   if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
   try {
     const radio = S.currentRadio;
@@ -4277,10 +4279,11 @@ function initMediaSession() {
 
 // 系统浮层的进度条（每秒最多一次，避免频繁跨进程调用）
 function updateMediaSessionPosition() {
-  if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
   const now = Date.now();
   if (now - lastPositionStateAt < 1000) return;
   lastPositionStateAt = now;
+  pushSmtcState(false);
+  if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
   if (!isFinite(audio.duration) || audio.duration <= 0) return;
   try {
     navigator.mediaSession.setPositionState({
@@ -4290,6 +4293,141 @@ function updateMediaSessionPosition() {
     });
   } catch (e) { /* ignore */ }
 }
+
+// ---------- Windows 媒体会话（SMTC）：上报给主进程 ----------
+// Electron 不会把 Web Media Session 桥到 Windows SMTC，所以主进程另起一个原生助手进程。
+// 这里把当前曲目/进度/模式推过去，DeskBox 音乐格子、任务栏媒体卡片读的就是这一份。
+let smtcLastMetaKey = '';
+let smtcLastCover = '';
+let smtcLastPushAt = 0;
+
+function smtcCoverSrc() {
+  try {
+    const img = $('cover') && $('cover').querySelector('img');
+    if (img && img.src && /^data:image/.test(img.src) && img.src.length < 900000) return img.src;
+  } catch (e) { /* ignore */ }
+  return '';
+}
+
+// 没有封面文件的歌：画一张和主界面同色系的占位图，别让系统卡片/DeskBox 空一块
+let smtcFallbackCache = { key: '', value: '' };
+function smtcFallbackCover(seed) {
+  if (smtcFallbackCache.key === seed) return smtcFallbackCache.value;
+  try {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    const hue = (typeof hashHue === 'function') ? hashHue(seed) : 20;
+    const g = ctx.createLinearGradient(0, 0, 256, 256);
+    g.addColorStop(0, 'hsl(' + hue + ',48%,40%)');
+    g.addColorStop(1, 'hsl(' + ((hue + 55) % 360) + ',48%,24%)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.font = '104px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('♪', 128, 132);
+    smtcFallbackCache = { key: seed, value: c.toDataURL('image/png') };
+    return smtcFallbackCache.value;
+  } catch (e) { return ''; }
+}
+
+// force=true：跳过 900ms 节流（切歌/暂停这类必须立刻反映到系统卡片）
+function pushSmtcState(force) {
+  try {
+    if (!window.mb || typeof mb.updateSmtc !== 'function') return;
+    const radio = S.currentRadio;
+    const t = (!radio && S.current >= 0) ? S.tracks[S.current] : null;
+
+    // 没有在播放的曲目：清空系统媒体卡片（助手会暂停并 ClearAll）
+    if (!radio && !t) {
+      const nowEmpty = Date.now();
+      if (!force && nowEmpty - smtcLastPushAt < 900) return;
+      if (smtcLastMetaKey !== '' || force) {
+        smtcLastMetaKey = '';
+        smtcLastCover = '';
+        smtcLastPushAt = nowEmpty;
+        mb.updateSmtc({ title: '', playing: false });
+      }
+      return;
+    }
+
+    const title = radio ? radio.name : (t.title || '');
+    const artist = radio ? (radio.category + ' · ' + radio.subcat + ' 电台') : (t.artist || '');
+    const album = t ? (t.album || '') : '';
+    const playing = !!S.playing;
+    const durationMs = (!radio && isFinite(audio.duration) && audio.duration > 0) ? audio.duration * 1000 : 0;
+    const positionMs = (!radio && isFinite(audio.currentTime) && audio.currentTime > 0) ? audio.currentTime * 1000 : 0;
+    const canNext = !radio && S.current >= 0 && S.tracks.length > 1;
+    const canPrev = canNext;
+    const shuffle = S.mode === 'shuffle';
+    const repeat = S.mode === 'one' ? 'one' : (shuffle ? 'none' : 'list');
+
+    const metaKey = [title, artist, album, playing, canNext, canPrev, shuffle, repeat].join('\u0001');
+    const now = Date.now();
+    if (!force && metaKey === smtcLastMetaKey && now - smtcLastPushAt < 900) return;
+    smtcLastPushAt = now;
+
+    const cover = smtcCoverSrc() || (t ? smtcFallbackCover(title + '|' + artist) : '');
+    const coverChanged = cover !== smtcLastCover;
+    const payload = {
+      title, artist, album, playing, positionMs, durationMs,
+      canNext, canPrev, shuffle, repeat
+    };
+    // 封面只在变化时才带：base64 可能有几百 KB，每秒过一遍管道不值当
+    if (coverChanged || metaKey !== smtcLastMetaKey) payload.cover = cover;
+
+    smtcLastMetaKey = metaKey;
+    smtcLastCover = cover;
+    mb.updateSmtc(payload);
+  } catch (e) { /* ignore */ }
+}
+
+// 系统侧（媒体卡片 / DeskBox / 媒体键）按下的按钮回传
+function initSmtcControl() {
+  try {
+    if (!window.mb || typeof mb.onSmtcControl !== 'function') return;
+    mb.onSmtcControl((action, value) => {
+      switch (String(action || '')) {
+        case 'play':
+        case 'pause':
+          mediaKeyToggle();
+          break;
+        case 'next':
+          mediaKeyStep('next');
+          break;
+        case 'previous':
+          mediaKeyStep('prev');
+          break;
+        case 'stop':
+          pausePlayback(false);
+          break;
+        case 'seek': {
+          const sec = Number(value) / 1000;
+          if (S.currentRadio || !isFinite(sec)) break;
+          if (isFinite(audio.duration)) audio.currentTime = Math.max(0, Math.min(sec, audio.duration));
+          pushSmtcState(true);
+          break;
+        }
+        case 'shuffle':
+          setPlayMode(value ? 'shuffle' : 'list');
+          break;
+        case 'repeat': {
+          // SMTC 的 None/List/Track → 本播放器的 list/one/shuffle
+          const m = String(value || '');
+          if (m === 'Track' || m === 'One' || m === 'one') setPlayMode('one');
+          else if (m === 'List' || m === 'list') setPlayMode('list');
+          break;
+        }
+        default:
+          break;
+      }
+    });
+  } catch (e) { /* ignore */ }
+}
+
 
 // 页脚左下角副行（歌手 · 专辑）拆分写入：专辑为空时把分隔点一并藏掉。
 // 拆成两个可点元素是为了「点击跳网页详情」（2026-11-21 用户要求）。
@@ -5406,7 +5544,12 @@ function prevTrack() {
 
 function cycleMode() {
   const i = MODE_ORDER.indexOf(S.mode);
-  S.mode = MODE_ORDER[(i + 1) % MODE_ORDER.length];
+  setPlayMode(MODE_ORDER[(i + 1) % MODE_ORDER.length]);
+}
+// 指定模式（系统媒体卡片的随机/循环按钮也走这里）
+function setPlayMode(mode) {
+  if (!MODE_ICONS[mode] || S.mode === mode) return;
+  S.mode = mode;
   // 切到随机：立刻洗牌（当前歌放最前），播放列表面板马上按打乱顺序显示
   if (S.mode === 'shuffle') buildShuffleOrder(true);
   renderModeBtn();
@@ -5414,6 +5557,7 @@ function cycleMode() {
   saveConfig();
   const qp = $('queue-panel');
   if (qp && qp.classList.contains('open')) renderQueuePanel();
+  pushSmtcState(true);
 }
 function renderModeBtn() {
   const m = MODE_ICONS[S.mode];
@@ -12391,6 +12535,7 @@ applyVolume();
     applyPosterBgSetting();
     // 系统媒体控制：媒体键 / 系统媒体浮层
     initMediaSession();
+    initSmtcControl();
     updateMediaSessionMeta();
     syncPlayerStateToShell();
     // 恢复音频输出设备

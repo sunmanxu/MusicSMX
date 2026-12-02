@@ -99,6 +99,13 @@ try {
     },
     // 同步播放状态到主进程（任务栏缩略图工具栏的播放/暂停图标）
     updatePlayerState: (state) => ipcRenderer.send('player-state', state),
+    // 同步播放状态到 Windows 媒体会话（系统媒体卡片 / DeskBox 音乐格子）
+    updateSmtc: (state) => ipcRenderer.send('smtc-state', state),
+    // 系统媒体卡片 / DeskBox 上按下的按钮 → 播放器
+    onSmtcControl: (cb) => {
+      if (typeof cb !== 'function') return;
+      ipcRenderer.on('smtc-control', (_e, action, value) => cb(action, value));
+    },
     // 主题变量推给托盘迷你窗（accent/底色/文字色，主进程缓存并转发）
     setMiniTheme: (theme) => ipcRenderer.send('mini-theme', theme),
     // 顶部悬浮条：显示/收起（默认会把主窗口最小化，设置里"与主界面共存"则保留）

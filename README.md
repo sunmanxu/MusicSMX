@@ -107,6 +107,16 @@ env -u ELECTRON_RUN_AS_NODE PORTABLE_EXECUTABLE_DIR="$PWD" ./node_modules/electr
 
 只有要**出安装包 / 发给别人 / 验证打包产物**时才走下面的打包流程。
 
+### Windows 媒体会话（SMTC）助手
+
+任务栏媒体卡片、媒体键、DeskBox 音乐格子读的是 Windows SMTC 会话，Electron 不会把
+`navigator.mediaSession` 桥接过去，所以项目里带了一个用系统自带 csc 编译的 C# 助手：
+
+- 源码：`build/smtc/MusicSMX.SMTC.cs`
+- 编译：`npm run build:smtc`（`npm install` 后、`npm run build` 前会自动执行）
+- 产物：`build/smtc/out/MusicSMX.SMTC.exe`（打包时随 `build/` 一起进 resources）
+- 开发版启动时主进程会自动拉起它；找不到 exe 只是没有系统媒体会话，不影响播放
+
 ### 桌面 / 任务栏图标
 
 双击 **`固定到任务栏.cmd`**：在桌面和任务栏固定目录各生成/刷新一个 `MusicSMX.lnk`。
