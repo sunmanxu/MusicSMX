@@ -37,7 +37,14 @@ try {
       if (typeof cb !== 'function') return;
       ipcRenderer.on('mini-bar-lyric', (_e, text) => cb(text));
     },
+    // 系统亚克力（磨砂玻璃）是否可用：可用就叠更淡的玻璃底，让 DWM 的模糊透出来
+    onBarFrosted: (cb) => {
+      if (typeof cb !== 'function') return;
+      ipcRenderer.on('mini-bar-frosted', (_e, on) => cb(!!on));
+    },
     barReady: () => ipcRenderer.send('mini-bar-ready'),
+    // 图钉：钉住 = 常驻展开，不再自动缩回屏幕边缘
+    setPin: (on) => ipcRenderer.send('mini-bar-pin', !!on),
     // 拖动：窗口没有系统边框，按下后由主进程按光标位置摆窗口，松手吸附到最近边缘
     dragStart: () => ipcRenderer.send('mini-bar-drag-start'),
     dragEnd: () => ipcRenderer.send('mini-bar-drag-end'),

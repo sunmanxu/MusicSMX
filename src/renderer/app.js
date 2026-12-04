@@ -347,10 +347,11 @@ const S = {
       top: { width: 760, height: 97, opacity: 0.94, gap: 0, offsetX: 0, offsetY: 0 },
       side: { width: 480, height: 178, opacity: 0.9, gap: 0, offsetX: 0, offsetY: 0 },
       bgColor: '',        // 自定义底色（空 = 跟随主题）
-      showLyrics: false,  // 条上第二行显示当前歌词（否则显示歌手）
+      showLyrics: true,   // 条上第二行显示当前歌词（否则显示歌手）；默认开
       autoStart: false,   // 启动软件就自动开悬浮条
       coexist: false,     // 与主界面共存（不收起主窗口）
       peek: 6,            // 边缘触发带宽度（px）
+      pin: false,         // 图钉：钉住后条常驻展开，不再自动缩回屏幕边缘
       free: null          // 拖到屏幕中间时的固定坐标 {x, y}
     },
     syncFillAlbum: true,   // 三合一同步窗口：补全缺失专辑 勾选默认态（记住用户选择）
@@ -1228,8 +1229,30 @@ function findSearchedSongTitle(kw, list) {
   return list.some(t => t && !t.isOnline && t.title && normalizeStr(t.title).includes(nkw));
 }
 
+// 搜索容错：大小写、全半角/多余空格、常见标点、变音符号一律忽略，并按空格分词（全部命中才算）
+// 例：Rain 能搜 "ain" / "r" / "RAIN"；"ref rain" 能搜到 Ref:rain；"cafe" 能搜到 Café
+function searchFold(s) {
+  return String(s == null ? '' : s)
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')   // café → cafe
+    .toLowerCase()
+    .replace(/[\s\u3000\-_~`'"“”‘’!！?？,，.。·:：、/\\|&×+・]/g, '');
+}
+function searchTokens(kw) {
+  return String(kw || '').trim().split(/[\s\u3000]+/).filter(Boolean)
+    .map(searchFold).filter(Boolean);
+}
+function matchSearch(t, tokens) {
+  if (!tokens || !tokens.length) return true;
+  if (!t) return false;
+  // 也算上文件名：标签里的歌名和文件名不一致时（改过名、平台导出名很长）照样搜得到
+  const base = String(t.path || '').split(/[\\/]/).pop().replace(/\.(ogg|mp3|flac|wav|m4a|aac|wma|opus|ape)$/i, '');
+  const hay = searchFold((t.title || '') + ' ' + (t.artist || '') + ' ' + (t.album || '') + ' ' + base);
+  return tokens.every((tk) => hay.includes(tk));
+}
+
 function computeView() {
   const kw = S.keyword.trim().toLowerCase();
+  const tokens = searchTokens(S.keyword);
   // 歌单视图：父歌单连带子歌单的曲目一起显示（Set 只建一次，避免每首歌遍历一遍）
   const plPaths = S.activePlaylist ? new Set(playlistTracksDeep(S.activePlaylist)) : null;
   let list = S.tracks.filter((t) => {
@@ -1247,9 +1270,7 @@ function computeView() {
     // 缺失筛选（统计区「X 首缺失（占位）」右键进入）：占位 + 文件缺失保留条目都算「丢失」
     if (S.filterField === 'missing' && !t.isPlaceholder) return false;
     if (!kw) return true;
-    return t.title.toLowerCase().includes(kw)
-      || t.artist.toLowerCase().includes(kw)
-      || t.album.toLowerCase().includes(kw);
+    return matchSearch(t, tokens);
   });
   if (S.sortKey) {
     const k = S.sortKey, dir = S.sortDir;
@@ -1283,11 +1304,7 @@ function computeView() {
   if ((S.filterField === 'artist' || S.filterField === 'album')
     && onlineExtrasField === S.filterField && onlineExtrasValue === S.filterValue && onlineExtras.length) {
     let extras = onlineExtras;
-    if (kw) {
-      extras = extras.filter(t => (t.title || '').toLowerCase().includes(kw)
-        || (t.artist || '').toLowerCase().includes(kw)
-        || (t.album || '').toLowerCase().includes(kw));
-    }
+    if (kw) extras = extras.filter(t => matchSearch(t, tokens));
     list = list.concat(extras);
   }
   // 主页搜索推送：关键词在本地一首都匹配不上时，追加 QQ/网易云的网络搜索结果（灰色行）。
@@ -1825,31 +1842,101 @@ function observeThumb(el, track) {
 
 // 列表缩略图联网补封面限流：同时在跑的请求不超过 3 个，防止滚一遍列表打出几十个请求。
 // 2026-11-25：真实曲目缺封面时也走这条路（以前只有占位歌补图，「男孩」「桃花诺」要双击播放才刷新）。
+// 2026-12-05：改成「内嵌封面优先 → 联网兜底 → 失败退避重试」，之前失败一次就把 path 记进
+// 黑名单、整个会话都不再试，于是必须点播放（播放走的是另一条不带黑名单的路径）才补出来。
 const thumbFetchingCountMax = 3;
 let thumbFetchingCount = 0;
 const thumbFetchQueue = [];
-const thumbFetchAttempted = new Set();  // path -> 本次会话已试过，失败不随每次 render 反复请求
+let thumbDrainTimer = null;
+const thumbFetchTried = new Map();  // path -> { tries, nextAt }：失败不永久放弃，按退避重试
+const THUMB_BACKOFF = [0, 20000, 120000, 600000]; // 第 1/2/3/4 次失败后的等待
+const embeddedCoverTried = new Set(); // path -> 已试过从文件里读内嵌封面（文件不变就不用再读）
+
+function putThumbCache(trackPath, url) {
+  if (!trackPath || !url) return;
+  S.thumbCache.set(trackPath, url);
+  if (S.thumbCache.size > 200) S.thumbCache.delete(S.thumbCache.keys().next().value); // FIFO 淘汰最旧
+}
+
+// 读音轨里内嵌的封面（真正的本地来源，秒出、不依赖网络）。
+// 拿到后进内存缓存，并按「保存封面」开关顺手落盘，下次启动直接从 cache 目录读。
+const embeddedCoverInflight = new Map(); // path -> Promise<dataUrl|null>
+async function tryEmbeddedCover(track) {
+  if (!track || !track.path) return null;
+  if (typeof mb.readFileCover !== 'function') return null;
+  if (embeddedCoverTried.has(track.path)) return null;
+  if (embeddedCoverInflight.has(track.path)) return embeddedCoverInflight.get(track.path);
+  const p = (async () => {
+    try {
+      const res = await mb.readFileCover(track.path);
+      if (!res || !res.ok || !res.dataUrl) return null;
+      S.coverCache.set(track.path, res.dataUrl);
+      putThumbCache(track.path, res.dataUrl);
+      track.cover = res.dataUrl;
+      embeddedCoverTried.add(track.path);
+      if (S.settings.saveCover && typeof mb.saveCover === 'function') {
+        mb.saveCover(res.dataUrl, S.settings.cachePath || '', track.artist, track.title)
+          .then((r) => { if (r && r.ok && r.path) S.localCoverFiles.set(mediaCacheKey(track.artist, track.title), r.path); })
+          .catch(() => {});
+      }
+      return res.dataUrl;
+    } catch (e) { return null; }
+    finally { embeddedCoverInflight.delete(track.path); }
+  })();
+  embeddedCoverInflight.set(track.path, p);
+  return p;
+}
+
+function thumbRetryDue(path) {
+  const rec = thumbFetchTried.get(path);
+  if (!rec) return true;
+  if (rec.tries > THUMB_BACKOFF.length) return false; // 连失败的次数到顶才放弃
+  return Date.now() >= rec.nextAt;
+}
+
+function noteThumbFetchFailed(track) {
+  if (!track || !track.path) return;
+  const rec = thumbFetchTried.get(track.path) || { tries: 0 };
+  rec.tries += 1;
+  const wait = THUMB_BACKOFF[rec.tries] != null ? THUMB_BACKOFF[rec.tries] : 600000;
+  rec.nextAt = Date.now() + wait;
+  thumbFetchTried.set(track.path, rec);
+  if (rec.tries <= THUMB_BACKOFF.length) setTimeout(() => queueThumbFetch(track), wait);
+}
 
 function queueThumbFetch(track) {
   if (!track || !track.path) return;
   if (S.settings.autoCover === false) return;   // 用户关了「自动获取封面」就别联网
   if (track.cover || S.coverCache.has(track.path) || S.thumbCache.has(track.path)) return;
-  if (S.fetchingCover.has(track.path) || thumbFetchAttempted.has(track.path)) return;
+  if (S.fetchingCover.has(track.path)) return;
+  if (!thumbRetryDue(track.path)) return;
   if (thumbFetchQueue.some(t => t.path === track.path)) return;
-  thumbFetchAttempted.add(track.path);
   thumbFetchQueue.push(track);
   drainThumbFetchQueue();
 }
 
 function drainThumbFetchQueue() {
-  while (thumbFetchingCount < thumbFetchingCountMax && thumbFetchQueue.length) {
-    const t = thumbFetchQueue.shift();
-    thumbFetchingCount++;
-    fetchAndApplyCover(t, true).catch(() => {}).finally(() => {
-      thumbFetchingCount--;
-      drainThumbFetchQueue();
-    });
-  }
+  if (thumbDrainTimer) return;
+  const step = () => {
+    thumbDrainTimer = null;
+    while (thumbFetchingCount < thumbFetchingCountMax && thumbFetchQueue.length) {
+      const t = thumbFetchQueue.shift();
+      thumbFetchingCount++;
+      fetchAndApplyCover(t, true).then(() => {
+        const ok = !!(t.cover || S.coverCache.has(t.path) || S.thumbCache.has(t.path));
+        if (ok) thumbFetchTried.delete(t.path);
+        else noteThumbFetchFailed(t);   // 失败退避再试，别一次性判死刑
+      }).catch(() => noteThumbFetchFailed(t)).finally(() => {
+        thumbFetchingCount--;
+        drainThumbFetchQueue();
+      });
+      break; // 每 200ms 放一个出去，避免开屏/滚动时并发打爆音源被限流
+    }
+    if (thumbFetchQueue.length && thumbFetchingCount < thumbFetchingCountMax) {
+      thumbDrainTimer = setTimeout(step, 200);
+    }
+  };
+  step();
 }
 
 async function loadThumbImage(el) {
@@ -1864,13 +1951,13 @@ async function loadThumbImage(el) {
       const res = await window.mb.readCoverFile(S.localCoverFiles.get(key));
       if (res.ok && res.dataUrl) {
         url = res.dataUrl;
-        if (trackPath) {
-          S.thumbCache.set(trackPath, url);
-          if (S.thumbCache.size > 200) {
-            S.thumbCache.delete(S.thumbCache.keys().next().value);  // FIFO 淘汰最旧的
-          }
-        }
+        putThumbCache(trackPath, url);
       }
+    }
+    // 本地缓存也没有：先问音频文件自己有没有内嵌封面（本地读，比联网快得多也稳）
+    if (!url && track) {
+      const emb = await tryEmbeddedCover(track);
+      if (emb) url = emb;
     }
     if (url && el.isConnected) {
       const img = document.createElement('img');
@@ -1879,7 +1966,7 @@ async function loadThumbImage(el) {
       el.textContent = '';
       el.appendChild(img);
     } else if (!url && track && track.path) {
-      // 本地没缓存就联网补一张（占位歌 + 真实歌都补；限流 3 并发，
+      // 内嵌也没有才联网补一张（占位歌 + 真实歌都补；限流 3 并发 + 失败退避，
       // 取到后 applyCover 会自动贴到列表缩略图上，不用双击播放）
       queueThumbFetch(track);
     }
@@ -3252,7 +3339,7 @@ function normArtistParts(s) {
   if (!raw || raw === '未知歌手') return [];
   return raw.toLowerCase()
     .replace(/[（(［\[【][^）)］\]】]*[）)］\]】]/g, ' ')
-    .split(/[/、・,&×+;；|，,]|\s+(?:featuring|feat|ft)\.?\s+/)
+    .split(/[/、・,&×+;；|，,_]|\s+(?:featuring|feat|ft)\.?\s+/)
     .map(p => p.replace(/[\s\-_~`'"!！?？.。:：]/g, ''))
     .filter(Boolean);
 }
@@ -3277,15 +3364,65 @@ function looseTitleOf(title) {
     (m, inner) => (LYRIC_TITLE_VERSION_RE.test(inner) ? m : '')
   ));
 }
+// 歌名去掉**所有**括号注释后的主标题：QQ 里「星と僕らと (星星与我们) (tofubeats Remix)」
+// 和本地文件「星と僕らと」其实是同一首，版本标签不能挡住这种匹配，只用来做二次校验
+function baseTitleOf(t) {
+  const title = String((t && t.title) || '');
+  const stripped = normalizeStr(title.replace(/[（(［\[【][^）)］\]】]*[）)］\]】]/g, ''));
+  return stripped || normalizeStr(title);
+}
+// 版本标签指纹（歌名 + 专辑一起看）：remix/live/inst/伴奏/现场……空的表示"没有版本信息"
+function versionSigOf(t) {
+  const text = (String((t && t.title) || '') + ' ' + String((t && t.album) || ''))
+    .toLowerCase()
+    .replace(/[（(［\[【]([^）)］\]】]*)[）)］\]】]/g, ' $1 ');
+  const tags = [];
+  const add = (re, tag) => { if (re.test(text) && tags.indexOf(tag) < 0) tags.push(tag); };
+  add(/remix/, 'remix');
+  add(/live|现场|演唱会/, 'live');
+  add(/instrumental|伴奏|\binst\b/, 'inst');
+  add(/acoustic/, 'acoustic');
+  add(/unplugged/, 'unplugged');
+  add(/demo/, 'demo');
+  add(/remaster|重制/, 'remaster');
+  add(/\bdj\b/, 'dj');
+  add(/\bmix\b/, 'mix');
+  add(/cover|翻唱/, 'cover');
+  add(/片段|剪辑/, 'cut');
+  add(/加速|慢速|倍速|\d(?:\.\d+)?x\b/, 'speed');
+  return tags.sort().join('|');
+}
 // 宽松同曲判定：去注释歌名相同 + 歌手宽松匹配。
 // QQ 歌单/本地文件名对同一首歌的写法经常不一致（「봄눈 (春雪)」vs「봄눈 (Spring Snow)」、
 // 「Frankenstein (Explicit)」vs「Frankenstein」），只按精确歌名比会判成"缺失"，
 // 于是曲库里明明有却显示缺失。所有"找到同一首歌"的地方统一用这一条。
+// 第二档：去注释歌名对不上时，再用"主标题 + 歌手 + 版本指纹一致"兜一次
+// （「星と僕らと (… tofubeats Remix)」对「星と僕らと」这类 QQ 真名带版本、本地文件不带的情况）
 function sameSongLoose(a, b) {
   if (!a || !b || !a.title || !b.title) return false;
   const x = looseTitleOf(a.title), y = looseTitleOf(b.title);
-  if (!x || !y || x !== y) return false;
-  return artistLooseMatch(a.artist, b.artist);
+  if (x && y && x === y && artistLooseMatch(a.artist, b.artist)) return true;
+  const bx = baseTitleOf(a), by = baseTitleOf(b);
+  if (!bx || !by || bx !== by) return false;
+  return artistLooseMatch(a.artist, b.artist) && versionSigOf(a) === versionSigOf(b);
+}
+// 兜底同曲：主标题 + 歌手一致，版本指纹允许"一边没有"（本地文件常常根本没写 remix/live）
+// 只在严格档找不到、且曲库里没有明显更贴的候选时才用，避免把现场版错配到录音室版
+function sameSongCompat(a, b) {
+  if (sameSongLoose(a, b)) return true;
+  if (!a || !b || !a.title || !b.title) return false;
+  const bx = baseTitleOf(a), by = baseTitleOf(b);
+  if (!bx || !by || bx !== by) return false;
+  if (!artistLooseMatch(a.artist, b.artist)) return false;
+  const sx = versionSigOf(a), sy = versionSigOf(b);
+  return sx === sy || !sx || !sy;
+}
+// 主标题 + 版本指纹一致（不看歌手）：QQ 常把上传者写成歌手（Ragex/tecplug vs XXXTentacion），
+// 歌手这一栏经常对不上，但主标题和版本完全一致、曲库里又只有唯一候选时基本就是同一首
+function sameBaseSignature(a, b) {
+  if (!a || !b || !a.title || !b.title) return false;
+  const bx = baseTitleOf(a), by = baseTitleOf(b);
+  return !!bx && bx === by && versionSigOf(a) === versionSigOf(b);
 }
 // 占位/缺失条目是否已被真实文件"顶掉"：曲库里已有同首歌的可播放文件
 function isFulfilledEntry(t) {
@@ -3302,7 +3439,24 @@ function findRecoverMatch(t) {
   const metaMatch = (p) => (p.isMissing || p.isPlaceholder) && sameSongLoose(p, t);
   let idx = S.tracks.findIndex(p => p.isMissing && metaMatch(p));
   if (idx >= 0) return idx;
-  return S.tracks.findIndex(metaMatch);
+  idx = S.tracks.findIndex(metaMatch);
+  if (idx >= 0) return idx;
+  // 严格档没命中：只有当曲库里没有"更贴的同曲真实文件"时，才用版本兼容兜底，
+  // 免得现场版/录音室版同时存在时被另一边抢走
+  const hasStrictReal = S.tracks.some(p => !p.isPlaceholder && !p.isMissing && sameSongLoose(p, t));
+  if (hasStrictReal) return -1;
+  const compatMatch = (p) => (p.isMissing || p.isPlaceholder) && sameSongCompat(p, t);
+  idx = S.tracks.findIndex(p => p.isMissing && compatMatch(p));
+  if (idx >= 0) return idx;
+  idx = S.tracks.findIndex(compatMatch);
+  if (idx >= 0) return idx;
+  // 最后一档：歌手写法完全不同（QQ 上传者 vs 真实歌手），但主标题+版本一致且曲库里只有这一份候选
+  const sameSigReals = S.tracks.filter(p => !p.isPlaceholder && !p.isMissing && sameBaseSignature(p, t));
+  if (sameSigReals.length <= 1) {
+    idx = S.tracks.findIndex(p => (p.isMissing || p.isPlaceholder) && sameBaseSignature(p, t));
+    if (idx >= 0) return idx;
+  }
+  return -1;
 }
 // 找回替换：占位/缺失条目换真实文件，保留原位置；
 // 必须同步歌单顺序表里的旧占位路径，否则重启后找回的歌会丢掉歌单位置
@@ -3314,6 +3468,74 @@ function replacePlaceholderAt(idx, t, fallbackTime) {
     const oi = S.importedTrackOrder.indexOf(oldPath);
     if (oi >= 0) S.importedTrackOrder[oi] = t.path;
   }
+}
+// 同曲去重（合并同一首歌的多份本地文件）：同一首歌只留一条，优先留无损/ogg，其次留体积大的。
+// likedPaths：真正占着「已喜欢」歌单位置的文件（由导入顺序/QQ 条目算出）。
+// 两个条目都占着歌单位置时不合并——那是用户在歌单里明确点过的两条。
+function mergeDuplicateRealTracks(likedPaths) {
+  const keepSet = likedPaths instanceof Set ? likedPaths : new Set(likedPaths || []);
+  const isLiked = (t) => keepSet.has(t.path);
+  const groups = new Map();
+  S.tracks.forEach((t, i) => {
+    if (!t || t.isPlaceholder || t.isMissing) return;
+    const key = baseTitleOf(t) + '|' + versionSigOf(t);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(i);
+  });
+  const drop = new Set();
+  const pickKeep = (idxs) => {
+    let best = idxs[0], bestScore = -1;
+    idxs.forEach((i) => {
+      const t = S.tracks[i];
+      const ext = String(t.path || '').toLowerCase().split('.').pop();
+      let score = 0;
+      if (isLiked(t)) score += 200; // 占着歌单位置的那份优先保住
+      if (ext === 'ogg' || ext === 'flac' || ext === 'wav') score += 100;
+      score += Math.min(60, Math.round((t.size || 0) / 1024 / 1024));
+      if (score > bestScore) { best = i; bestScore = score; }
+    });
+    return best;
+  };
+  groups.forEach((idxs) => {
+    if (idxs.length < 2) return;
+    const clusters = [];
+    idxs.forEach((i) => {
+      let hit = null;
+      for (const c of clusters) {
+        if (c.some((j) => artistLooseMatch(S.tracks[j].artist, S.tracks[i].artist))) { hit = c; break; }
+      }
+      if (hit) hit.push(i); else clusters.push([i]);
+    });
+    clusters.forEach((c) => {
+      if (c.length < 2) return;
+      if (c.filter((i) => isLiked(S.tracks[i])).length >= 2) return; // 两条都占歌单位置：不合并
+      const keep = pickKeep(c);
+      c.forEach((i) => { if (i !== keep) drop.add(i); });
+    });
+  });
+  // 说明：只合并「歌名、歌手、版本标签全部一致」的重复文件（同一首的不同编码/重复下载）。
+  // remix / live / acoustic / 翻唱 这类是**另一种录音**，文件名只差一个括号也绝不能并——
+  // 实测按"主标题相同"去并会误伤 15 首（Cash Cash Remix、Cafuné - Tek It (Acoustic)、
+  // Daniela Andrade - Creep 翻唱 等），所以这类交给手动去重工具处理。
+  if (drop.size === 0) return 0;
+  const curPath = S.current >= 0 && S.tracks[S.current] ? S.tracks[S.current].path : '';
+  const kept = [];
+  const droppedPaths = new Set();
+  S.tracks.forEach((t, i) => {
+    if (drop.has(i)) { droppedPaths.add(t.path); return; }
+    kept.push(t);
+  });
+  S.tracks = kept;
+  if (S.importedTrackOrder && S.importedTrackOrder.length) {
+    S.importedTrackOrder = S.importedTrackOrder.filter((p) => !droppedPaths.has(p));
+  }
+  if (S.queue && S.queue.length) S.queue = S.queue.filter((p) => !droppedPaths.has(p));
+  if (curPath) {
+    const ni = S.tracks.findIndex((t) => t.path === curPath);
+    S.current = ni; // 正在播的那条如果被并掉了就是 -1
+  }
+  console.log('同曲合并：去掉 ' + drop.size + ' 条重复文件');
+  return drop.size;
 }
 // 把文件消失的歌曲整批标记为「缺失」（条目保留，供对照找回）
 function markMissingTracks(gonePaths) {
@@ -4570,9 +4792,21 @@ async function fetchAndApplyCover(track, silent = false) {
         console.error('读取本地封面失败:', e);
       }
     }
-    const res = await mb.fetchCover(track.artist, track.title);
+    // 本地缓存目录没有这张图 → 读音频文件自己内嵌的封面（本地、秒回，不依赖网络）
+    const embedded = await tryEmbeddedCover(track);
+    if (embedded) {
+      applyCover(track, embedded);
+      return;
+    }
+    let res = await mb.fetchCover(track.artist, track.title);
+    // 歌名+歌手搜不到时，只拿歌名再搜一次（文件名/标签里歌手常写成「未知歌手」、
+    // 或者是一串拼起来的合作名，联网按整串去搜就必空）
+    if (!(res.ok && res.dataUrl) && track.title && (track.artist || '未知歌手') !== track.title) {
+      res = await mb.fetchCover('', track.title);
+    }
     if (res.ok && res.dataUrl) {
       S.coverCache.set(track.path, res.dataUrl);
+      putThumbCache(track.path, res.dataUrl);
       track.cover = res.dataUrl;
       applyCover(track, res.dataUrl);
       // 保存到文件
@@ -7652,6 +7886,24 @@ function importQQMusicPlaylist(data, opts = {}) {
     }
     return -1;
   };
+  // 主标题 + 歌手 + 版本指纹的兜底匹配：QQ 真名常带一串括号注释（「星と僕らと (星星与我们)
+  // (tofubeats Remix)」），本地文件名却只有主标题；精确/去注释歌名都比不上，但其实是同一首。
+  // 同一主标题下有多个候选时，优先版本指纹完全一致的。
+  const takeBaseCompat = (list, qs) => {
+    const q = { title: qs.name, artist: qs.singer, album: qs.album };
+    const qBase = baseTitleOf(q);
+    if (!qBase) return -1;
+    let best = -1, bestScore = 0;
+    for (const idx of list) {
+      if (usedIndices.has(idx)) continue;
+      const tr = S.tracks[idx];
+      if (baseTitleOf(tr) !== qBase) continue;
+      if (!sameSongCompat(q, tr)) continue;
+      const score = versionSigOf(q) === versionSigOf(tr) ? 2 : 1;
+      if (score > bestScore) { best = idx; bestScore = score; if (score === 2) break; }
+    }
+    return best;
+  };
   // 曲库里到底有没有这首歌的**真实文件**（不排除已被歌单里前面条目占用的）
   const findAnyReal = (qs) => {
     const exact = realByKey.get(keyOf(qs.name, qs.singer));
@@ -7660,6 +7912,8 @@ function importQQMusicPlaylist(data, opts = {}) {
     if (lk) {
       for (const idx of (realByLoose.get(lk) || [])) if (artistLooseMatch(qs.singer, S.tracks[idx].artist)) return idx;
     }
+    const bc = takeBaseCompat(realList, qs);
+    if (bc >= 0) return bc;
     return takeFuzzyName(realList, qs, true);
   };
 
@@ -7673,6 +7927,7 @@ function importQQMusicPlaylist(data, opts = {}) {
     if (idx < 0) idx = takeKey(phByKey, key);
     if (idx < 0 && looseKey) idx = takeLoose(phByLoose, looseKey, qs);
     if (idx < 0) idx = takeLoose(phByTitle, nameKey, qs);
+    if (idx < 0) idx = takeBaseCompat(realList, qs);
     if (idx < 0) idx = takeFuzzyName(realList, qs);
     if (idx < 0) idx = takeFuzzyName(phList, qs);
     if (idx >= 0) {
@@ -7768,6 +8023,8 @@ function importQQMusicPlaylist(data, opts = {}) {
   
   // 保存导入的歌单原始顺序，用于切换排序后恢复
   S.importedTrackOrder = newTracks.map(t => t.path);
+  // 导入时同一首歌可能同时命中两份本地文件（ogg + mp3）：合并成一条，优先留 ogg
+  mergeDuplicateRealTracks(new Set(matchedSongs.map((m) => S.tracks[m.localIndex] && S.tracks[m.localIndex].path).filter(Boolean)));
   S.importedPlatform = data.platform || 'qqmusic';
   S.importedPlaylistName = playlistName || '';
   
@@ -12610,13 +12867,23 @@ applyVolume();
           const findRealFor = (saved) => {
             // 先精确、再宽松：宽松这一步能把「봄눈 (春雪) vs 봄눈 (Spring Snow)」这类
             // 只是注释写法不同的同曲认出来，避免旧数据里继续留着"缺失"占位
-            let loose = null;
+            // 最后再兜一次"版本兼容"：QQ 条目名带 (tofubeats Remix) 这类版本串、
+            // 本地文件只写主标题时，也能认出是同一首，让真实文件占住歌单位置
+            let loose = null, compat = null;
             for (const [, t] of pathToTrack) {
               if (t.isPlaceholder) continue;
               if (sameSongMeta(t, saved)) return t;
               if (!loose && sameSongLoose(t, saved)) loose = t;
+              if (!compat && sameSongCompat(t, saved)) compat = t;
             }
-            return loose;
+            if (loose || compat) return loose || compat;
+            // 歌手上写的是 QQ 上传者、跟真实歌手完全不像时，主标题+版本一致且唯一候选也认
+            const sigReals = [];
+            for (const [, t] of pathToTrack) {
+              if (t.isPlaceholder || t.isMissing) continue;
+              if (sameBaseSignature(t, saved)) sigReals.push(t);
+            }
+            return sigReals.length === 1 ? sigReals[0] : null;
           };
           // 按保存的导入顺序排列
           cfg.importedTracks.forEach(saved => {
@@ -12637,6 +12904,17 @@ applyVolume();
               }
               return; // 同曲已有真实文件：丢弃占位条目（否则同首歌会同时出现"缺失"和可播两条）
             }
+            // QQ 里同一首歌挂了两条（一条主名、一条带 Remix 之类的版本名），本地只有一份文件时，
+            // 第二条不该再变成"缺失"：前面已经有一条同主标题的歌单条目占好位置了，直接并掉。
+            // Live/伴奏/片段 是明确不同的录音，不并。
+            const sameBasePlaced = orderedTracks.find((t) => {
+              if (!t || t.isPlaceholder || t.isMissing) return false;
+              if (baseTitleOf(t) !== baseTitleOf(saved)) return false;
+              const sx = versionSigOf(saved), sy = versionSigOf(t);
+              if (!(sx === sy || !sx || !sy)) return false;
+              return !/(live|inst|instrumental|伴奏|现场|演唱会|片段|剪辑)/.test(sx + ' ' + sy);
+            });
+            if (sameBasePlaced) return;
             if (saved.isPlaceholder && !saved.isMissing) {
               // QQ 占位歌曲：直接保留（重新创建占位对象）
               const placeholder = {
@@ -12668,6 +12946,9 @@ applyVolume();
             }
           });
           S.tracks = [...extraTracks, ...orderedTracks];
+          // 同曲合并：同一首歌在曲库存了多份（ogg + mp3 之类）只留一条，优先留 ogg/无损。
+          // orderedTracks 是真正占着「已喜欢」位置的那批文件，它们之间不互相合并。
+          mergeDuplicateRealTracks(new Set(orderedTracks.map((t) => t.path)));
           // 同步导入顺序为 [新歌, 保存顺序]：启动扫描走 addPaths 时叠顶逻辑会改写
           // importedTrackOrder，这里必须拉回正确顺序，否则保存后持久化的顺序就乱了
           S.importedTrackOrder = S.tracks.map(t => t.path);
@@ -13086,7 +13367,7 @@ const MINI_BAR_DEFAULTS_UI = {
   edge: 'top',
   top: { width: 760, height: 97, opacity: 0.94, gap: 0, offsetX: 0, offsetY: 0 },
   side: { width: 480, height: 178, opacity: 0.9, gap: 0, offsetX: 0, offsetY: 0 },
-  bgColor: '', showLyrics: false, autoStart: false, coexist: false, peek: 6, free: null
+  bgColor: '', showLyrics: true, autoStart: false, coexist: false, peek: 6, free: null
 };
 const mbQ = (sel) => Array.from(document.querySelectorAll(sel));
 const mbNum = (v, lo, hi, dflt) => { const n = Number(v); return isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt; };
@@ -13117,10 +13398,11 @@ function normalizeMiniBarCfg(raw) {
     offsetY: Math.round(mbNum(sd.offsetY, -800, 800, 0))
   };
   d.bgColor = /^#[0-9a-fA-F]{6}$/.test(String(raw.bgColor || '')) ? raw.bgColor : '';
-  d.showLyrics = !!raw.showLyrics;
+  d.showLyrics = raw.showLyrics === undefined ? true : !!raw.showLyrics;
   d.autoStart = !!raw.autoStart;
   d.coexist = !!raw.coexist;
   d.peek = Math.round(mbNum(raw.peek, 0, 20, 6));
+  d.pin = !!raw.pin;
   d.free = (raw.free && isFinite(raw.free.x) && isFinite(raw.free.y))
     ? { x: Math.round(raw.free.x), y: Math.round(raw.free.y) } : null;
   if (d.edge === 'free' && !d.free) d.edge = 'top';

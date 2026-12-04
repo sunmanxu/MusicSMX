@@ -48,6 +48,7 @@ try {
 
     // ---------- 联网元数据 ----------
     fetchCover: (artist, title) => ipcRenderer.invoke('fetch-cover', { artist, title }),
+    readFileCover: (filePath) => ipcRenderer.invoke('read-file-cover', { filePath }),
     fetchLyrics: (artist, title, duration) => ipcRenderer.invoke('fetch-lyrics', { artist, title, duration }),
     fetchLyricsFromSource: (source, artist, title, duration) => ipcRenderer.invoke('fetch-lyrics-from-source', { source, artist, title, duration }),
     fetchPlaylist: (url) => ipcRenderer.invoke('fetch-playlist', { url }),
@@ -202,6 +203,7 @@ try {
       pathOf: () => null,
       isAudioName: () => false,
       fetchCover: async () => ({ ok: false }),
+      readFileCover: async () => ({ ok: false }),
       fetchLyrics: async () => ({ ok: false }),
       saveCover: async () => ({ ok: false }),
       saveLyrics: async () => ({ ok: false }),

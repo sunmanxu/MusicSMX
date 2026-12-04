@@ -44,8 +44,8 @@
     padding: 0 calc(11px * var(--ui-scale)) 0 calc(9px * var(--ui-scale));
     border: 1px solid var(--border);
     border-radius: 16px;
-    background: var(--bar-bg, rgba(18,20,26,0.94));
-    box-shadow: 0 10px 32px rgba(0,0,0,0.34);
+    background: var(--bar-glass, rgba(18,20,26,0.94));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), 0 10px 32px rgba(0,0,0,0.34);
     overflow: hidden;
     will-change: transform, opacity, filter;
     /* 收起/展开的滑入滑出：收起时慢一档、带轻微回弹和景深模糊，展开时快一档 */
@@ -55,7 +55,33 @@
       filter .84s ease;
     opacity: 0;
   }
-  .head { flex: 1; min-width: 0; display: flex; align-items: center; gap: calc(11px * var(--ui-scale)); }
+  /* 文字/按钮永远压在玻璃底之上（.glass-bg 与 .bar::after 都是定位层） */
+  .head { position: relative; z-index: 2; flex: 1; min-width: 0; display: flex; align-items: center; gap: calc(11px * var(--ui-scale)); }
+  /* 磨砂底：用当前歌曲封面铺满整块卡片，大幅模糊 + 提饱和 + 压暗，再叠一层主题色玻璃，
+     读起来就是一块磨砂玻璃；没有封面时只留玻璃层。
+     比系统亚克力好在：材质是 DOM，跟随卡片一起滑进滑出，收起后不会在屏幕边上留一块玻璃板。 */
+  .glass-bg {
+    position: absolute; inset: 0; z-index: 0;
+    border-radius: inherit; overflow: hidden; pointer-events: none;
+    opacity: 0; transition: opacity .28s ease;
+  }
+  .glass-bg.on { opacity: 1; }
+  .glass-bg img {
+    position: absolute; left: -16%; top: -120%; width: 132%; height: 340%;
+    object-fit: cover;
+    /* 压暗 + 降饱和：封面原汁原味铺上去会变成一块彩色花玻璃，字压不住。
+       再用 opacity 把它稀释成"一层彩色微光"，底下那层深色玻璃负责压住文字对比度 */
+    filter: blur(30px) saturate(140%) brightness(.62);
+    opacity: .52;
+  }
+  /* 上沿一道高光 + 左右两端压暗：压暗端部是为了让标题和按钮在任何封面色上都压得住 */
+  body .bar::after {
+    content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+    border-radius: inherit;
+    background:
+      linear-gradient(90deg, rgba(0,0,0,.30), rgba(0,0,0,.04) 26%, rgba(0,0,0,0) 50%, rgba(0,0,0,.06) 72%, rgba(0,0,0,.30)),
+      linear-gradient(180deg, rgba(255,255,255,.10), rgba(255,255,255,0) 40%, rgba(0,0,0,.12));
+  }
   /* 退场分层：文字和按钮先收（缩一点 + 淡出），条体随后滑走，像内容先退场 */
   .head, .btns { transition: opacity .36s ease, transform .36s ease; }
   .bar:not(.open) .head, .bar:not(.open) .btns { opacity: 0; transform: scale(.985); }
@@ -89,8 +115,8 @@
     transition-duration: .52s, .44s, .44s;
     transition-timing-function: cubic-bezier(.2,.8,.3,1), ease-out, ease-out;
   }
-
-  /* 收起时露在屏幕边缘的小把手：让用户知道这里能拉出来 */
+  /* 收起时露在屏幕边缘的小把手：让用户知道这里能拉出来。做成一小段居中的胶囊，
+     不再是一条横贯整宽的细线 —— 那条线在条收回后看着像"没擦干净的底" */
   .handle {
     position: absolute; opacity: 0; border-radius: 999px;
     background: color-mix(in srgb, var(--accent) 62%, transparent);
@@ -98,8 +124,8 @@
     transition: opacity .16s ease;
     pointer-events: none;
   }
-  /* 收起把手：顶部态跟整条一样宽、只留很细的一道；左右态居中一段短竖条，比之前更短更细 */
-  body[data-edge="top"] .handle { top: 2px; left: 4px; right: 4px; height: 2px; }
+  /* 收起把手：顶部态居中一小段；左右态居中一道短竖条 */
+  body[data-edge="top"] .handle { top: 2px; left: 50%; width: 44px; height: 2px; transform: translateX(-50%); }
   body[data-edge="left"] .handle { left: 2px; top: 50%; width: 2px; height: 88px; transform: translateY(-50%); }
   body[data-edge="right"] .handle { right: 2px; top: 50%; width: 2px; height: 88px; transform: translateY(-50%); }
   body[data-edge="free"] .handle { display: none; }
@@ -125,11 +151,13 @@
   .title {
     font-size: calc(14px * var(--ui-scale)); line-height: 1.25; font-weight: 600;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.45);
   }
   .sub {
     font-size: calc(11px * var(--ui-scale)); line-height: 1.35; color: var(--text-dim);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     margin-top: calc(2px * var(--ui-scale));
+    text-shadow: 0 1px 2px rgba(0,0,0,0.45);
   }
   .sub.lyric { color: color-mix(in srgb, var(--accent) 78%, var(--text)); }
   /* 第二行歌词（下一句）：条被拖高后才出现，颜色比当前句淡一档 */
@@ -148,7 +176,7 @@
   body[data-edge="right"] .rz-r { display: none; }
   body[data-edge="right"] .rz-l { display: block; }
 
-  .btns { flex: none; display: flex; align-items: center; gap: calc(3px * var(--ui-scale)); }
+  .btns { position: relative; z-index: 2; flex: none; display: flex; align-items: center; gap: calc(3px * var(--ui-scale)); }
   /* 侧边竖卡片：海报+歌名在上，四个控制键在下 */
   /* 侧边卡片：字号按卡高等比放大，按钮反而做小一点，避免底部一排键"压住"内容 */
   body[data-edge="left"] .head, body[data-edge="right"] .head {
@@ -201,6 +229,9 @@
   .b.play { width: calc(32px * var(--btn-scale)); height: calc(32px * var(--btn-scale)); color: var(--text); }
   .b.play svg { width: calc(18px * var(--btn-scale)); height: calc(18px * var(--btn-scale)); }
   .b.active { color: var(--text); }
+  /* 图钉：钉住时常亮主题色，一眼能看出「现在是常驻的」 */
+  .b.pin svg { width: calc(19px * var(--btn-scale)); height: calc(19px * var(--btn-scale)); }
+  .b.pin.pinned { color: var(--accent); background: var(--hover); }
 </style>
 </head>
 <body data-edge="top" class="collapsed">
@@ -210,6 +241,7 @@
   <div class="rz rz-b" id="rz-b"></div>
   <div class="rz rz-br" id="rz-br"></div>
   <div class="bar" id="bar">
+    <div class="glass-bg" id="glass-bg"><img id="glass-img" alt=""></div>
     <div class="head" id="head">
       <div class="cover" id="cover" title="双击回到主界面"><span class="ph">♪</span></div>
       <div class="meta" id="meta" title="双击回到主界面">
@@ -219,6 +251,11 @@
       </div>
     </div>
     <div class="btns">
+      <button class="b pin" id="pin" title="钉住：常驻显示，不自动缩回">
+        <svg viewBox="0 0 24 24" fill="currentColor" stroke="none">
+          <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/>
+        </svg>
+      </button>
       <button class="b" id="mode" title="播放模式：列表循环"></button>
       <button class="b" id="prev" title="上一首">
         <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9.5 12z"/></svg>

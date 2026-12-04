@@ -11,6 +11,8 @@ const headEl = $('head');
 const modeEl = $('mode');
 const icPlay = $('ic-play');
 const icPause = $('ic-pause');
+const glassBgEl = $('glass-bg');
+const glassImgEl = $('glass-img');
 
 const MODE_ICONS = {
   list: {
@@ -40,6 +42,15 @@ let showLyrics = false;
 let artistText = '';
 let lastSettings = null;
 let dragging = false;
+let frosted = false;   // 系统亚克力是否可用（主进程告知）
+let hasCover = false;  // 当前这首歌有没有封面：有封面就走"封面模糊底"，没有就退回纯玻璃底
+let lastCover = '';
+
+function setFrosted(on) {
+  frosted = !!on;
+  document.body.dataset.frosted = frosted ? '1' : '0';
+  if (lastSettings) applySettings(lastSettings);
+}
 
 // 主题：主界面换主题色/底色时实时跟随（自定义背景色优先）
 function applyTheme(t) {
@@ -97,11 +108,21 @@ function applySettings(s) {
   document.body.classList.toggle('tall', barH >= (edge === 'left' || edge === 'right' ? 140 : 88));
 
   const a = Math.max(0.35, Math.min(1, typeof dims.opacity === 'number' ? dims.opacity : 0.94));
+  // 玻璃层分两种情况：
+  //  有封面 —— 封面模糊层已经负责"磨砂"的质感，底色直接做成近乎不透明的深色玻璃（0.96），
+  //            只让封面的彩色微光透出来。这里不能留太多透明度：桌面上的白字/亮色会
+  //            隔着 6%~10% 的玻璃透成一层灰字，看着更像"没擦干净"。
+  //  无封面 —— 没有东西可糊，就退回按用户透明度设置的半透明主题色玻璃。
+  // （之前靠系统亚克力糊桌面：材质画在整块窗口矩形上，条一收起就在屏幕边留一块玻璃板）
+  const glassA = hasCover
+    ? 0.98
+    : Math.min(0.88, a * 0.9);
   if (s.bgColor && /^#[0-9a-f]{6}$/i.test(s.bgColor)) {
     const r = parseInt(s.bgColor.slice(1, 3), 16);
     const g = parseInt(s.bgColor.slice(3, 5), 16);
     const b = parseInt(s.bgColor.slice(5, 7), 16);
     root.setProperty('--bar-bg', `rgba(${r},${g},${b},${a})`);
+    root.setProperty('--bar-glass', `rgba(${r},${g},${b},${glassA})`);
     root.setProperty('--border', `rgba(255,255,255,${0.16 * a + 0.04})`);
   } else {
     const base = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#12141a';
@@ -113,13 +134,25 @@ function applySettings(s) {
       const g = parseInt(m[2], 16);
       const b = parseInt(m[3], 16);
       root.setProperty('--bar-bg', `rgba(${r},${g},${b},${a})`);
+      root.setProperty('--bar-glass', `rgba(${r},${g},${b},${glassA})`);
     } else {
       root.setProperty('--bar-bg', base);
+      root.setProperty('--bar-glass', base);
     }
   }
   showLyrics = !!s.showLyrics;
   if (!showLyrics) lastLyric = '';
   renderSub();
+  renderPin();
+}
+
+// 图钉按钮显示：钉住时常亮 + 文案提示
+function renderPin() {
+  const pinEl = $('pin');
+  if (!pinEl) return;
+  const pinned = !!(lastSettings && lastSettings.pin);
+  pinEl.classList.toggle('pinned', pinned);
+  pinEl.title = pinned ? '已钉住：常驻显示（点击取消）' : '钉住：常驻显示，不自动缩回';
 }
 
 function renderSub() {
@@ -139,6 +172,19 @@ function renderSub() {
     subNextEl.textContent = '';
     document.body.dataset.swap = '0';
   }
+}
+
+// 封面同时喂给两块：封面小图 + 铺满整条卡片的模糊底（磨砂玻璃的来源）
+function setGlassCover(src) {
+  if (src) {
+    if (glassImgEl.getAttribute('src') !== src) glassImgEl.src = src;
+    glassBgEl.classList.add('on');
+    hasCover = true;
+  } else {
+    glassBgEl.classList.remove('on');
+    hasCover = false;
+  }
+  if (lastSettings) applySettings(lastSettings);   // 有无封面决定玻璃层压多厚
 }
 
 function render(state) {
@@ -161,20 +207,28 @@ function render(state) {
   }
   modeEl.classList.toggle('active', mode !== 'list');
 
-  if (s.cover && /^data:image/.test(s.cover)) {
+  // 图钉按钮跟着设置走（主窗口/设置面板改了也会同步过来）
+  renderPin();
+
+  const coverSrc = (s.cover && /^data:image/.test(s.cover)) ? s.cover : '';
+  if (coverSrc) {
     let img = coverEl.querySelector('img');
     if (!img) {
       coverEl.textContent = '';
       img = document.createElement('img');
       coverEl.appendChild(img);
     }
-    if (img.src !== s.cover) img.src = s.cover;
+    if (img.src !== coverSrc) img.src = coverSrc;
   } else {
     coverEl.textContent = '';
     const ph = document.createElement('span');
     ph.className = 'ph';
     ph.textContent = '♪';
     coverEl.appendChild(ph);
+  }
+  if (coverSrc !== lastCover) {
+    lastCover = coverSrc;
+    setGlassCover(coverSrc);
   }
 }
 
@@ -246,6 +300,14 @@ document.addEventListener('dragstart', (e) => e.preventDefault());
 coverEl.addEventListener('click', (e) => { e.stopPropagation(); });
 
 $('mode').addEventListener('click', () => window.mini && window.mini.control('cycle-mode'));
+// 图钉：钉住后条常驻展开，不再自动缩回屏幕边缘；再点一下恢复自动收起
+$('pin').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const next = !(lastSettings && lastSettings.pin);
+  if (lastSettings) lastSettings.pin = next;
+  renderPin();
+  if (window.mini && typeof window.mini.setPin === 'function') window.mini.setPin(next);
+});
 $('prev').addEventListener('click', () => window.mini && window.mini.control('prev'));
 $('play').addEventListener('click', () => window.mini && window.mini.control('toggle-play'));
 $('next').addEventListener('click', () => window.mini && window.mini.control('next'));
@@ -254,6 +316,7 @@ if (window.mini) {
   if (typeof window.mini.onState === 'function') window.mini.onState(render);
   if (typeof window.mini.onTheme === 'function') window.mini.onTheme(applyTheme);
   if (typeof window.mini.onBarSettings === 'function') window.mini.onBarSettings(applySettings);
+  if (typeof window.mini.onBarFrosted === 'function') window.mini.onBarFrosted(setFrosted);
   if (typeof window.mini.onBarExpanded === 'function') window.mini.onBarExpanded(setExpanded);
   if (typeof window.mini.onBarLyric === 'function') window.mini.onBarLyric((data) => {
     if (data && typeof data === 'object') {

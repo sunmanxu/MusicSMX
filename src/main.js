@@ -228,13 +228,17 @@ let miniBarCoolUntil = 0;       // 刚收回后的冷却时间：这段时间内
 let miniBarDrag = null;         // 正在拖动：{ offsetX, offsetY, width, height, timer }
 let miniBarPreview = false;     // 设置面板打开期间的"常驻预览"标记（此时不自动收回）
 let miniBarLeaveAt = 0;         // 光标离开条的时间点（0 表示还在条内），用来做 1 秒延迟收起
+let miniBarFrosted = false;     // 系统亚克力材质是否可用（决定条用"真磨砂"还是半透明玻璃兜底）
+let miniBarMaterialOn = false;  // 亚克力是否挂在窗口上（收起时窗口 hide，材质也就不会露出来）
+let miniBarEnabled = false;     // 用户是否开着悬浮条（和窗口可见性分开：收起态窗口是 hide 的）
 const MINI_BAR_HIDE_DELAY = 1000;   // 鼠标离开后多久收起（用户要求 1 秒，不要一走就没）
 // 顶部横条与左右竖卡片各自一套尺寸/透明度/偏移（用户要求两侧能单独调）
 let miniBarSettings = {
   edge: 'top',
   top: { width: 760, height: 97, opacity: 0.94, gap: 0, offsetX: 0, offsetY: 0 },
   side: { width: 480, height: 178, opacity: 0.9, gap: 0, offsetX: 0, offsetY: 0 },
-  bgColor: '', showLyrics: false, autoStart: false, coexist: false, peek: 6, free: null
+  bgColor: '', showLyrics: true, autoStart: false, coexist: false, peek: 6, free: null,
+  pin: false   // 图钉：钉住后条常驻展开，不再自动缩回屏幕边缘
 };
 const MINI_BAR_H = 64;          // 顶部条的可拉伸高度下限（无边框透明窗 64px 地板）
 const MINI_BAR_DEFAULTS = JSON.parse(JSON.stringify(miniBarSettings));
@@ -1838,10 +1842,12 @@ function normalizeMiniBarSettings(raw) {
     offsetY: Math.round(mbClamp(sd.offsetY, -800, 800, 0))
   };
   s.bgColor = /^#[0-9a-fA-F]{6}$/.test(String(raw.bgColor || '')) ? String(raw.bgColor) : '';
-  s.showLyrics = !!raw.showLyrics;
+  // 歌词默认开着：没写这个字段的老配置也按"开"处理
+  s.showLyrics = raw.showLyrics === undefined ? true : !!raw.showLyrics;
   s.autoStart = !!raw.autoStart;
   s.coexist = !!raw.coexist;
   s.peek = Math.round(mbClamp(raw.peek, 0, 20, 6));
+  s.pin = !!raw.pin;
   s.free = (raw.free && isFinite(raw.free.x) && isFinite(raw.free.y))
     ? { x: Math.round(raw.free.x), y: Math.round(raw.free.y) } : null;
   if (s.edge === 'free' && !s.free) s.edge = 'top';
@@ -1884,6 +1890,11 @@ function applyMiniBarMouse(ignore) {
   }
 }
 
+// 注：系统亚克力材质时代曾用 miniBar.setShape() 按卡片圆角裁窗口（材质画在整块窗口矩形上，
+// 不裁就会露方角玻璃底）。磨砂改成"封面模糊底"之后材质不再铺满窗口，裁形一并去掉：
+// 少算几百个矩形，滑出/拉伸时也不会因为逐行裁剪露出锯齿。
+
+
 function createMiniBar() {
   if (miniBar && !miniBar.isDestroyed()) return miniBar;
   const b = miniBarBounds();
@@ -1916,6 +1927,11 @@ function createMiniBar() {
   });
   miniBar.setMenuBarVisibility(false);
   miniBar.removeMenu();
+  // 磨砂改用"歌曲封面模糊底"（见 mini-bar.html 的 .glass-bg）：系统亚克力材质是画在
+  // 整块窗口矩形上的，条一滑走就会在屏幕边缘留一块玻璃板，且无法在滑出动画里干净收掉，
+  // 用户实测比原来的半透明玻璃更难看，已弃用。
+  miniBarFrosted = false;
+  miniBarMaterialOn = false;
   // Windows/Chromium 对无边框透明窗有一个 ~64px 的最小窗口高度地板（构造里的 minHeight:1 不生效），
   // 这里显式再压一次；压不下去的话条就按 64 设计（否则内容会被裁掉）。
   try { miniBar.setMinimumSize(1, 1); } catch (e) {}
@@ -1941,6 +1957,8 @@ function collapseMiniBar(force) {
   if (!miniBar || miniBar.isDestroyed() || !miniBarExpanded) return;
   // 拖动中、设置面板预览中都不收（用户要一边调一边看）
   if (!force && (miniBarDrag || miniBarPreview)) return;
+  // 钉住（图钉）后常驻展开，只有手动取消钉住/关闭悬浮条才收
+  if (!force && miniBarSettings.pin) return;
   miniBarExpanded = false;
   miniBarLeaveAt = 0;
   miniBarCoolUntil = Date.now() + 300;   // 冷却：防止"收回→贴边又展开"的死循环抖动
@@ -1952,15 +1970,16 @@ function collapseMiniBar(force) {
 
 function miniBarTick() {
   if (!miniBar || miniBar.isDestroyed()) { stopMiniBarTick(); return; }
-  // 注意：这里不能因为 isVisible() 为假就停表。showInactive() 之后窗口映射到屏幕要一两帧，
-  // 首个 tick 撞上 False 就把定时器永久停掉，表现是"第一次唤出没反应，要再点一次才好"。
-  if (!miniBar.isVisible()) return;
+  // 注意：这里不能因为 isVisible() 为假就停表，也不能直接 return —— 收起态的窗口是 hide 掉的，
+  // 展开完全靠这里读全局光标位置判断（窗口不可见时 getBounds 依然有效）。
   if (miniBarDrag) return;          // 拖动期间不动
   if (miniBarResize) return;        // 拉尺寸期间不动
   if (miniBarPreview) return;       // 设置面板打开：常驻，别自动收
   const s = miniBarSettings;
   const b = miniBarBounds();
   const pt = screen.getCursorScreenPoint();
+  // 钉住了就要一直露在外面：没展开就先展开，展开后不再理会"鼠标离开"
+  if (s.pin) { if (!miniBarExpanded) expandMiniBar(); return; }
   if (!miniBarExpanded) {
     if (s.edge === 'free') return;  // 自由位置：常显，不靠边缘触发
     if (Date.now() < miniBarCoolUntil) return;   // 刚收回，别在半秒内又展开（否则贴边会抽搐）
@@ -2187,6 +2206,7 @@ function applyMiniBarSettings(raw) {
 function showMiniBar() {
   try {
     const mb = createMiniBar();
+    miniBarEnabled = true;
     miniBarExpanded = false;
     miniBarForceUntil = 0;
     const place = () => {
@@ -2202,11 +2222,14 @@ function showMiniBar() {
       if (latestMiniTheme) mb.webContents.send('mini-theme', latestMiniTheme);
       mb.webContents.send('mini-state', latestPlayerState);
       mb.webContents.send('mini-bar-settings', miniBarSettings);
+      mb.webContents.send('mini-bar-frosted', !!miniBarFrosted);
       const cur = lastLyricData && lastLyricData.current;
       if (cur || (lastLyricData && lastLyricData.next)) {
         mb.webContents.send('mini-bar-lyric', { cur: cur || '', next: (lastLyricData && lastLyricData.next) || '', idx: (lastLyricData && lastLyricData.lineIndex) });
       }
-      mb.webContents.send('mini-bar-expanded', false);
+      // 用当前真实状态回推，别写死 false：条页面是异步加载完的，
+      // 如果此前已经展开（预览/钉住），这里再发 false 会让条缩回去、主进程却以为还开着
+      mb.webContents.send('mini-bar-expanded', !!miniBarExpanded || !!miniBarSettings.pin);
       place();
     };
     if (mb.webContents.isLoading()) mb.webContents.once('did-finish-load', push);
@@ -2232,6 +2255,7 @@ function showMiniBar() {
 
 function hideMiniBar() {
   stopMiniBarTick();
+  miniBarEnabled = false;
   if (miniBarDrag) { clearInterval(miniBarDrag.timer); miniBarDrag = null; }
   if (miniBarResize) { clearInterval(miniBarResize.timer); miniBarResize = null; }
   miniBarPreview = false;
@@ -2245,7 +2269,9 @@ function hideMiniBar() {
 }
 
 function miniBarVisible() {
-  return !!(miniBar && !miniBar.isDestroyed() && miniBar.isVisible());
+  // 「悬浮条开着吗」= 用户开着它，而不是窗口此刻有没有映射到屏幕：
+  // 收起态窗口是 hide 掉的（磨砂材质需要），但功能仍然算开着，否则再点一次"悬浮条"会被当成开启。
+  return !!(miniBarEnabled && miniBar && !miniBar.isDestroyed());
 }
 
 // 媒体键（键盘上的 ⏯ / ⏮ / ⏭ / 耳机线控 / 罗技 G913 这类多媒体按键）
@@ -2499,11 +2525,36 @@ ipcMain.handle('mini-bar-debug', () => ({
   dragging: !!miniBarDrag,
   edge: miniBarSettings.edge,
   showLyrics: miniBarSettings.showLyrics,
-  bounds: (miniBar && !miniBar.isDestroyed()) ? miniBar.getBounds() : null
+  bounds: (miniBar && !miniBar.isDestroyed()) ? miniBar.getBounds() : null,
+  frosted: miniBarFrosted,
+  materialOn: miniBarMaterialOn,
+  tick: !!miniBarTickTimer,
+  cursor: screen.getCursorScreenPoint(),
+  peek: miniBarSettings.peek,
+  coolMs: Math.max(0, miniBarCoolUntil - Date.now())
 }));
 
 // 设置面板打开期间让悬浮条常驻预览，关面板再恢复自动收起
 ipcMain.on('mini-bar-preview', (e, on) => setMiniBarPreview(on));
+
+// 图钉：钉住后条常驻展开，不再自动缩回屏幕边缘（配置落盘由渲染端负责）
+ipcMain.on('mini-bar-pin', (e, on) => {
+  const want = !!on;
+  miniBarSettings.pin = want;
+  if (want) {
+    if (!miniBarVisible()) showMiniBar();
+    if (!miniBarExpanded) expandMiniBar();
+    // expandMiniBar 在"已经展开"时会直接 return（不发消息），这里补发一次，
+    // 保证条页面无论之前停在什么状态都会真正滑出来
+    else { try { miniBar.webContents.send('mini-bar-expanded', true); } catch (e) { /* ignore */ } }
+    miniBarLeaveAt = 0;
+  } else {
+    // 取消钉住：立刻按"鼠标已离开"处理，1 秒后正常收回；冷却避开贴边立刻又弹回
+    miniBarLeaveAt = Date.now();
+    miniBarCoolUntil = Date.now() + 800;
+  }
+  pushMiniBarConfig();
+});
 
 // 悬浮条设置：渲染端改一项就发一次（几何立刻重排，样式由条自己应用）
 ipcMain.on('mini-bar-settings', (e, s) => { applyMiniBarSettings(s); });
@@ -2511,6 +2562,7 @@ ipcMain.on('mini-bar-settings', (e, s) => { applyMiniBarSettings(s); });
 // 条页面加载完主动握手：补发一份完整状态，避免首屏空着
 ipcMain.on('mini-bar-ready', () => {
   if (!miniBar || miniBar.isDestroyed()) return;
+  try { miniBar.webContents.send('mini-bar-frosted', !!miniBarFrosted); } catch (e) { /* ignore */ }
   if (latestMiniTheme) miniBar.webContents.send('mini-theme', latestMiniTheme);
   miniBar.webContents.send('mini-state', latestPlayerState);
   miniBar.webContents.send('mini-bar-settings', miniBarSettings);
@@ -2591,6 +2643,19 @@ ipcMain.handle('set-config', (e, cfg) => {
 });
 
 // ---------- 联网元数据 ----------
+// 读音频文件里内嵌的封面（本地、不起网络请求）：列表缩略图优先走这条路，
+// 既有封面也不怕联网查不到（日文罗马音标题、冷门翻唱经常在网搜里落空）。
+ipcMain.handle('read-file-cover', async (e, { filePath }) => {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: '文件不存在' };
+    const meta = await readMeta(filePath);
+    if (meta && meta.cover) return { ok: true, dataUrl: meta.cover };
+    return { ok: false, error: '文件里没有内嵌封面' };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
+
 ipcMain.handle('fetch-cover', async (e, { artist, title }) => {
   const info = await online.searchCover(artist, title);
   if (!info) return { ok: false, error: '未找到封面' };
