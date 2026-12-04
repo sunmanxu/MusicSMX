@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -17,6 +18,98 @@ using Windows.Storage.Streams;
 [assembly: AssemblyDescription("MusicSMX 系统媒体会话桥")]
 [assembly: AssemblyCompany("Sunman & SMX")]
 
+// 助手进程自己也是一个「音频应用」：DeskBox 音乐格子的上排（音符图标）滑杆调的是
+// 本进程的 Core Audio 会话音量，不是真正在放歌的 MusicSMX.exe。静音源在这个会话上，
+// 所以以前拖那根滑杆听不到任何变化。这里读出/写回自己的会话音量，把外部调节转给主程序。
+internal static class SelfAudioSession
+{
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    private class MMDeviceEnumeratorComObject { }
+
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDeviceEnumerator
+    {
+        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+    }
+
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDevice
+    {
+        [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+    }
+
+    [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAudioSessionManager2
+    {
+        [PreserveSig] int GetAudioSessionControl(IntPtr audioSessionGuid, int streamFlags, out IntPtr sessionControl);
+        [PreserveSig] int GetSimpleAudioVolume(IntPtr audioSessionGuid, int streamFlags, out ISimpleAudioVolume audioVolume);
+        [PreserveSig] int GetSessionEnumerator(out IntPtr sessionEnum);
+    }
+
+    [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ISimpleAudioVolume
+    {
+        [PreserveSig] int SetMasterVolume(float level, ref Guid eventContext);
+        [PreserveSig] int GetMasterVolume(out float level);
+        [PreserveSig] int SetMute(bool mute, ref Guid eventContext);
+        [PreserveSig] int GetMute(out bool mute);
+    }
+
+    private static ISimpleAudioVolume _volume;
+    internal static string LastError = "";
+
+    private static bool Ensure()
+    {
+        if (_volume != null) return true;
+        try
+        {
+            var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+            IMMDevice device = null;
+            int hr = enumerator.GetDefaultAudioEndpoint(0, 1, out device);
+            if (hr < 0 || device == null) { LastError = "endpoint 0x" + hr.ToString("X8"); return false; }
+            var iid = typeof(IAudioSessionManager2).GUID;
+            object mgrObj = null;
+            hr = device.Activate(ref iid, 23, IntPtr.Zero, out mgrObj);
+            if (hr < 0 || mgrObj == null) { LastError = "activate 0x" + hr.ToString("X8"); return false; }
+            var mgr = (IAudioSessionManager2)mgrObj;
+            ISimpleAudioVolume volume = null;
+            hr = mgr.GetSimpleAudioVolume(IntPtr.Zero, 0, out volume);
+            if (hr < 0 || volume == null) { LastError = "getvol 0x" + hr.ToString("X8"); return false; }
+            _volume = volume;
+            LastError = "";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _volume = null;
+            LastError = "exception " + ex.Message;
+            return false;
+        }
+    }
+
+    internal static bool TryGet(out float level)
+    {
+        level = 1f;
+        if (!Ensure()) return false;
+        try
+        {
+            int hr = _volume.GetMasterVolume(out level);
+            if (hr < 0) { LastError = "read 0x" + hr.ToString("X8"); return false; }
+            return true;
+        }
+        catch (Exception ex) { LastError = "readex " + ex.Message; _volume = null; return false; }
+    }
+
+    internal static bool TrySet(float level)
+    {
+        if (!Ensure()) return false;
+        var ctx = Guid.Empty;
+        try { return _volume.SetMasterVolume(level, ref ctx) >= 0; }
+        catch { _volume = null; return false; }
+    }
+}
+
 internal static class Program
 {
     private static readonly object OutLock = new object();
@@ -28,6 +121,11 @@ internal static class Program
     private static string _lastCoverKey = "";
     private static bool _lastPlaying = false;
     private static double _lastDurationMs = -1;
+    private static volatile bool _stopping = false;
+    // 自己的会话音量（DeskBox 上排滑杆调的就是它）与主程序上报的音量
+    private static float _lastSelfVolume = -1f;
+    private static float _lastAppVolume = -1f;
+    private static int _suppressUntilTick = 0;
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
 
     private static int Main(string[] args)
@@ -60,7 +158,6 @@ internal static class Program
         }
 
         _smtc = _player.SystemMediaTransportControls;
-        _smtc = _player.SystemMediaTransportControls;
         _smtc.IsEnabled = true;
         _smtc.IsPlayEnabled = true;
         _smtc.IsPauseEnabled = true;
@@ -79,6 +176,10 @@ internal static class Program
 
         Emit("{\"event\":\"ready\"}");
 
+        var watcher = new Thread(WatchSelfVolume);
+        watcher.IsBackground = true;
+        watcher.Start();
+
         using (var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
         {
             string line;
@@ -91,6 +192,43 @@ internal static class Program
         }
 
         Shutdown();
+    }
+
+    private static void WatchSelfVolume()
+    {
+        while (!_stopping)
+        {
+            Thread.Sleep(300);
+            float level;
+            if (!SelfAudioSession.TryGet(out level)) continue;
+            if (_lastSelfVolume < 0)
+            {
+                _lastSelfVolume = level;
+                continue;
+            }
+            if (Math.Abs(level - _lastSelfVolume) <= 0.01) continue;
+
+            _lastSelfVolume = level;
+            // 刚由主程序同步过去的音量不算「外部调节」，否则会来回打架
+            if (Environment.TickCount - _suppressUntilTick > 0 &&
+                Math.Abs(level - Math.Max(_lastAppVolume, 0f)) > 0.01)
+            {
+                Emit("{\"event\":\"volume\",\"value\":" + level.ToString("0.###") + "}");
+            }
+        }
+    }
+
+    // 主程序调音量时，把自己的会话音量一起改过去，DeskBox 上排滑杆才能跟着主界面走
+    private static void SyncSessionVolume(double payloadVolume)
+    {
+        float level = (float)Math.Max(0.0, Math.Min(1.0, payloadVolume));
+        if (Math.Abs(level - _lastAppVolume) <= 0.005) return;
+        _lastAppVolume = level;
+        if (SelfAudioSession.TrySet(level))
+        {
+            _lastSelfVolume = level;
+            _suppressUntilTick = Environment.TickCount + 1500;
+        }
     }
 
     private static void HandleLine(string line)
@@ -148,6 +286,9 @@ internal static class Program
         double durationMs = GetDouble(dict, "durationMs", 0);
         bool shuffle = GetBool(dict, "shuffle");
         string repeat = GetString(dict, "repeat");
+        double volume = GetDouble(dict, "volume", -1);
+
+        if (volume >= 0) SyncSessionVolume(volume);
 
         _smtc.IsNextEnabled = canNext;
         _smtc.IsPreviousEnabled = canPrev;
@@ -355,6 +496,7 @@ internal static class Program
 
     private static void Shutdown()
     {
+        _stopping = true;
         try
         {
             if (_player != null)

@@ -2326,6 +2326,7 @@ function initSmtcBridge() {
   smtcBridge.on('seek', (positionMs) => sendToRenderer('seek', positionMs));
   smtcBridge.on('shuffle', (enabled) => sendToRenderer('shuffle', enabled));
   smtcBridge.on('repeat', (mode) => sendToRenderer('repeat', mode));
+  smtcBridge.on('volume', (value) => sendToRenderer('volume', value));
   smtcBridge.start();
 }
 

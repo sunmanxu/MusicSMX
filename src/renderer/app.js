@@ -4364,8 +4364,9 @@ function pushSmtcState(force) {
     const canPrev = canNext;
     const shuffle = S.mode === 'shuffle';
     const repeat = S.mode === 'one' ? 'one' : (shuffle ? 'none' : 'list');
+    const volume = Math.max(0, Math.min(1, S.muted ? 0 : S.volume));
 
-    const metaKey = [title, artist, album, playing, canNext, canPrev, shuffle, repeat].join('\u0001');
+    const metaKey = [title, artist, album, playing, canNext, canPrev, shuffle, repeat, Math.round(volume * 100)].join('\u0001');
     const now = Date.now();
     if (!force && metaKey === smtcLastMetaKey && now - smtcLastPushAt < 900) return;
     smtcLastPushAt = now;
@@ -4374,7 +4375,8 @@ function pushSmtcState(force) {
     const coverChanged = cover !== smtcLastCover;
     const payload = {
       title, artist, album, playing, positionMs, durationMs,
-      canNext, canPrev, shuffle, repeat
+      canNext, canPrev, shuffle, repeat,
+      volume
     };
     // 封面只在变化时才带：base64 可能有几百 KB，每秒过一遍管道不值当
     if (coverChanged || metaKey !== smtcLastMetaKey) payload.cover = cover;
@@ -4419,6 +4421,17 @@ function initSmtcControl() {
           const m = String(value || '');
           if (m === 'Track' || m === 'One' || m === 'one') setPlayMode('one');
           else if (m === 'List' || m === 'list') setPlayMode('list');
+          break;
+        }
+        case 'volume': {
+          // 外部（DeskBox 上排滑杆 / 系统混音器）调了助手的会话音量，套用到播放器音量
+          const v = Number(value);
+          if (!isFinite(v)) break;
+          S.volume = Math.max(0, Math.min(1, v));
+          if (S.volume > 0) S.muted = false;
+          applyVolume();
+          saveConfig();
+          pushSmtcState(true);
           break;
         }
         default:

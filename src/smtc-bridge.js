@@ -133,6 +133,10 @@ class SmtcBridge extends EventEmitter {
       this.emit('repeat', String(msg.mode || ''));
       return;
     }
+    if (msg.event === 'volume') {
+      this.emit('volume', Number(msg.value));
+      return;
+    }
     if (msg.event === 'error') {
       console.warn('[smtc] 助手报错：', msg.message);
       return;
