@@ -229,9 +229,17 @@
   .b.play { width: calc(32px * var(--btn-scale)); height: calc(32px * var(--btn-scale)); color: var(--text); }
   .b.play svg { width: calc(18px * var(--btn-scale)); height: calc(18px * var(--btn-scale)); }
   .b.active { color: var(--text); }
-  /* 图钉：钉住时常亮主题色，一眼能看出「现在是常驻的」 */
-  .b.pin svg { width: calc(19px * var(--btn-scale)); height: calc(19px * var(--btn-scale)); }
-  .b.pin.pinned { color: var(--accent); background: var(--hover); }
+  /* 图钉：图标做小、常态半透明，融入按钮行而不抢视线；
+     钉住时只在颜色上标明（主题色），不再垫一圈浅色圆角底——那圈底看着像个方块补丁 */
+  .b.pin svg {
+    width: calc(14px * var(--btn-scale)); height: calc(14px * var(--btn-scale));
+    opacity: .55;
+    transition: opacity .12s ease;
+  }
+  .b.pin:hover svg { opacity: .8; }
+  .b.pin, .b.pin:hover, .b.pin:active, .b.pin.pinned { background: transparent; }
+  .b.pin.pinned { color: color-mix(in srgb, var(--accent) 72%, var(--text-dim)); }
+  .b.pin.pinned svg { opacity: .9; }
 </style>
 </head>
 <body data-edge="top" class="collapsed">
