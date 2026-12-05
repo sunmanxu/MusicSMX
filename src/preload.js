@@ -72,6 +72,8 @@ try {
     openFolder: (p) => ipcRenderer.invoke('open-folder', p),
     getDefaultDirs: () => ipcRenderer.invoke('get-default-dirs'),
     scanLocalCache: (coverDir, lyricsDir, legacyDirs) => ipcRenderer.invoke('scan-local-cache', { coverDir, lyricsDir, legacyDirs }),
+    reindexCache: (targetDir, sourceDirs) => ipcRenderer.invoke('reindex-cache', { targetDir, sourceDirs }),
+    checkDir: (dir) => ipcRenderer.invoke('check-dir', { dir }),
     readCoverFile: (filePath) => ipcRenderer.invoke('read-cover-file', { filePath }),
     readLyricsFile: (filePath) => ipcRenderer.invoke('read-lyrics-file', { filePath }),
     searchSongInfo: (artist, title) => ipcRenderer.invoke('search-song-info', { artist, title }),

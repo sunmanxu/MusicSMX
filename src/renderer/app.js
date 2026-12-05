@@ -8640,6 +8640,93 @@ document.querySelectorAll('[data-close="settings"]').forEach(el => {
 $('btn-clear-cache-path').addEventListener('click', () => {
   $('set-cache-path').value = '';
 });
+
+// ---------- 缓存路径：保存前确认 + 即时重新索引（2026-12-05） ----------
+// 起因：配置里 cachePath 被写成空字符串后，封面/歌词悄悄写回了 AppData 的默认目录，
+// 用户在设置里填过 D 盘却全无察觉。所以两件事：① 清空/改到用不了的目录时先问一声；
+// ② 旁边给个「索引」按钮，改完路径点一下就把封面、歌词按新路径重新索引，不用重启软件。
+
+async function resolveDefaultCacheDir() {
+  try {
+    if (window.mb && window.mb.getDefaultDirs) {
+      const dirs = await window.mb.getDefaultDirs();
+      if (dirs && dirs.cache) return dirs.cache;
+    }
+  } catch (e) {}
+  return '';
+}
+
+// 路径没变化就不打扰；变了的三种情况：清空（回默认目录）、目录不存在、目录不可写
+async function confirmCachePathChange(newPath) {
+  const oldPath = (S.settings.cachePath || '').trim();
+  if (newPath === oldPath) return true;
+  if (!newPath) {
+    const def = await resolveDefaultCacheDir();
+    return confirm('缓存路径将被清空。\n\n清空后封面/歌词会写回软件数据目录：\n' + (def || 'userData/cache') + '\n\n确定这样改吗？');
+  }
+  let chk = null;
+  try {
+    if (window.mb && window.mb.checkDir) chk = await window.mb.checkDir(newPath);
+  } catch (e) {}
+  if (chk && !chk.ok) {
+    return confirm('这个缓存路径现在用不了（' + (chk.error || '目录不可用') + '）：\n' + newPath +
+      '\n\n点「确定」仍然保存，封面/歌词可能写不进去；点「取消」回去改路径。');
+  }
+  return true;
+}
+
+// 点「索引」：存路径 → 把旧目录里新目录缺的封面/歌词补过去 → 就地重扫 → 重建索引 → 重绘列表
+async function reindexCacheToInput() {
+  const input = $('set-cache-path');
+  const newPath = (input.value || '').trim();
+  if (!(await confirmCachePathChange(newPath))) return;
+  const prevPath = (S.settings.cachePath || '').trim();
+  const btn = $('btn-reindex-cache');
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '索引中';
+  try {
+    S.settings.cachePath = newPath;
+    if (typeof flushConfigNow === 'function') flushConfigNow(); else saveConfig();
+    if (!window.mb || !window.mb.reindexCache) { toast('当前版本不支持即时索引'); return; }
+    const srcDirs = [];
+    if (prevPath && prevPath !== newPath) srcDirs.push(prevPath);
+    [S.settings.coverPath, S.settings.lyricsPath].filter(Boolean).forEach(p => {
+      if (p !== newPath && !srcDirs.includes(p)) srcDirs.push(p);
+    });
+    const res = await window.mb.reindexCache(newPath, srcDirs);
+    if (!res || !res.ok) { toast('索引失败：' + ((res && res.error) || '未知错误')); return; }
+    // key -> 文件路径 映射整体重建（key 是「歌手 - 歌名」小写）
+    S.localCoverFiles.clear();
+    S.localLyricsFiles.clear();
+    (res.covers || []).forEach(f => S.localCoverFiles.set(f.key, f.path));
+    (res.lyrics || []).forEach(f => S.localLyricsFiles.set(f.key, f.path));
+    // 内存里的缩略图是按旧目录读出来的，换目录后全作废重读；失败退避也清零，让之前没补上的再试一次
+    S.thumbCache.clear();
+    thumbFetchTried.clear();
+    // 正在放这首：歌词也从新目录重取（缓存里是旧索引读到的数据）
+    if (S.current >= 0 && S.tracks[S.current]) {
+      const t = S.tracks[S.current];
+      if (t && t.path) S.lyricsCache.delete(t.path);
+    }
+    renderList();
+    if (S.current >= 0 && S.tracks[S.current] && typeof pf !== 'undefined' && pf && pf.lyrics && pf.lyrics.length) {
+      fetchAndApplyLyrics(S.tracks[S.current]);
+    }
+    const bits = [];
+    if (res.copied) bits.push(`补入 ${res.copied} 个文件`);
+    bits.push(`封面 ${(res.covers || []).length} 个、歌词 ${(res.lyrics || []).length} 个`);
+    toast('已索引：' + bits.join('，'));
+  } catch (e) {
+    toast('索引失败：' + (e && e.message ? e.message : '未知错误'));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+$('btn-reindex-cache').addEventListener('click', () => { reindexCacheToInput(); });
+
 $('btn-open-cache-path').addEventListener('click', async () => {
   let dir = $('set-cache-path').value.trim();
   if (!dir && window.mb && window.mb.getDefaultDirs) {
@@ -8655,14 +8742,18 @@ $('btn-open-cache-path').addEventListener('click', async () => {
   }
 });
 
-$('btn-save-settings').addEventListener('click', () => {
+$('btn-save-settings').addEventListener('click', async () => {
+  // 缓存路径先校验：清空会退回默认目录（历史上就是这样让缓存悄悄跑到 AppData 的），
+  // 改到不存在/不可写的目录也一样，先问清楚再落盘。用户取消就整次不保存。
+  const nextCachePath = $('set-cache-path').value.trim();
+  if (!(await confirmCachePathChange(nextCachePath))) return;
   // 「自动获取封面与歌词」单一开关：auto 联动 save（抓取结果统一入缓存文件夹）
   const autoFetch = $('set-auto-fetch').checked;
   S.settings.autoCover = autoFetch;
   S.settings.autoLyrics = autoFetch;
   S.settings.saveCover = autoFetch;
   S.settings.saveLyrics = autoFetch;
-  S.settings.cachePath = $('set-cache-path').value.trim();
+  S.settings.cachePath = nextCachePath;
   const wordBefore = wordLyricsOn();
   S.settings.wordLyrics = $('set-word-lyrics').checked;
   // 用户在设置里改过就记下来，避免下次启动被"默认关"的一次性迁移覆盖

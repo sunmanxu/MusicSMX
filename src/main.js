@@ -2849,6 +2849,66 @@ ipcMain.handle('scan-local-cache', (e, { coverDir, lyricsDir, legacyDirs }) => {
   return result;
 });
 
+// 2026-12-05：设置里换缓存路径后点「索引」用的即时重索引。
+// 跟启动时的 migrateLegacyCache 不同——那个只看「目标目录是不是空的」，
+// 目标里已经有一点内容就整段跳过。这里改成缺什么补什么（只补缺、不覆盖、不删源），
+// 补完就地扫描一遍把封面/歌词索引回去，用户不用重启软件。
+ipcMain.handle('reindex-cache', (e, { targetDir, sourceDirs }) => {
+  const dir = targetDir || defaultCacheDir();
+  const res = { ok: true, dir, copied: 0, covers: [], lyrics: [] };
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const srcs = [];
+    for (const s of (sourceDirs || [])) {
+      if (s && s !== dir && !srcs.includes(s)) srcs.push(s);
+    }
+    srcs.push(path.join(app.getPath('userData'), 'covers'), path.join(app.getPath('userData'), 'lyrics'));
+    for (const src of srcs) {
+      if (!src || !fs.existsSync(src)) continue;
+      let files = [];
+      try { files = fs.readdirSync(src); } catch (err) { continue; }
+      for (const f of files) {
+        if (!/\.(jpg|jpeg|png|webp|lrc|json)$/i.test(f)) continue;
+        const from = path.join(src, f);
+        const to = path.join(dir, f);
+        try { if (fs.statSync(from).isDirectory()) continue; } catch (err) { continue; }
+        if (fs.existsSync(to)) continue; // 目标已有同名文件：不覆盖
+        try { fs.copyFileSync(from, to); res.copied++; } catch (err) {}
+      }
+    }
+    try {
+      const cf = fs.readdirSync(dir).filter(f => /\.(jpg|jpeg|png|webp)$/i.test(f));
+      res.covers = cf.map(f => ({
+        name: f,
+        path: path.join(dir, f),
+        key: f.replace(/\.(jpg|jpeg|png|webp)$/i, '').toLowerCase()
+      }));
+    } catch (err) {}
+    try {
+      const lf = fs.readdirSync(dir).filter(f => /\.lrc$/i.test(f));
+      res.lyrics = lf.map(f => ({
+        name: f,
+        path: path.join(dir, f),
+        key: f.replace(/\.lrc$/i, '').toLowerCase()
+      }));
+    } catch (err) {}
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+  return res;
+});
+
+// 2026-12-05：设置里保存缓存路径前查一下——目录存不存在、能不能写。
+// 只检查不创建，避免手滑打成错路径就在磁盘上多一个空文件夹。
+ipcMain.handle('check-dir', (e, { dir }) => {
+  const target = (dir || '').trim();
+  if (!target) return { ok: false, exists: false, writable: false, error: '路径为空' };
+  const exists = fs.existsSync(target);
+  let writable = false;
+  try { fs.accessSync(target, fs.constants.W_OK); writable = true; } catch (err) {}
+  return { ok: exists && writable, exists, writable, error: exists ? (writable ? '' : '目录不可写') : '目录不存在' };
+});
+
 // 读取本地封面文件为 dataURL
 ipcMain.handle('read-cover-file', (e, { filePath }) => {
   try {
