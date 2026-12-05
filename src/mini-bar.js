@@ -42,6 +42,8 @@ let showLyrics = false;
 let artistText = '';
 let lastSettings = null;
 let dragging = false;
+// 双击海报/歌词回主界面的判定状态：拖动逻辑吃掉了原生 dblclick，只能按指针事件自己数
+const tapInfo = { downAt: 0, moved: 0, x: 0, y: 0, onBack: false, lastAt: 0, lastX: 0, lastY: 0 };
 let frosted = false;   // 系统亚克力是否可用（主进程告知）
 let hasCover = false;  // 当前这首歌有没有封面：有封面就走"封面模糊底"，没有就退回纯玻璃底
 let lastCover = '';
@@ -239,9 +241,12 @@ function setExpanded(on) {
 }
 
 // 双击海报或歌词 → 回主界面
-function backToMain(e) {
-  e.stopPropagation();
+function showMainFromBar() {
   if (window.mini && typeof window.mini.showMain === 'function') window.mini.showMain();
+}
+function backToMain(e) {
+  if (e && e.stopPropagation) e.stopPropagation();
+  showMainFromBar();
 }
 coverEl.addEventListener('dblclick', backToMain);
 metaEl.addEventListener('dblclick', backToMain);
@@ -255,6 +260,13 @@ function beginDrag(e) {
   e.preventDefault();                        // 别让浏览器把海报当成可拖文件往外拖
   dragging = true;
   document.body.style.cursor = 'grabbing';
+  // 双击判定要用的按下信息（见 finishDrag）：拖动这边 preventDefault + 指针捕获，
+  // 浏览器原生的 dblclick 根本派发不到海报上，只能自己按「两次原地按下」数出来。
+  tapInfo.downAt = Date.now();
+  tapInfo.moved = 0;
+  tapInfo.x = e.screenX;
+  tapInfo.y = e.screenY;
+  tapInfo.onBack = !!(e.target && e.target.closest && e.target.closest('#cover, #meta'));
   // 指针捕获：拖到条窗口外面再松手也能收到 pointerup。之前用 mouseup 时，
   // 鼠标一旦滑出这个小窗口就收不到松手事件，条会一直粘着光标，得再点一下才落定。
   try { barEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
@@ -265,11 +277,34 @@ function finishDrag() {
   dragging = false;
   document.body.style.cursor = '';
   if (window.mini && typeof window.mini.dragEnd === 'function') window.mini.dragEnd();
+  // 双击海报 / 歌词 → 收回悬浮条并把主界面叫回来
+  // 判定：两次都在海报或歌词上、每次位移 < 6px（拖拽时窗口跟着光标走，用屏幕坐标算位移）、间隔 < 420ms
+  const now = Date.now();
+  if (tapInfo.onBack && tapInfo.moved < 6 && (now - tapInfo.downAt) < 700) {
+    const nearPrev = tapInfo.lastAt && (now - tapInfo.lastAt) < 420
+      && Math.abs(tapInfo.x - tapInfo.lastX) < 12 && Math.abs(tapInfo.y - tapInfo.lastY) < 12;
+    if (nearPrev) {
+      tapInfo.lastAt = 0;
+      showMainFromBar();
+    } else {
+      tapInfo.lastAt = now;
+      tapInfo.lastX = tapInfo.x;
+      tapInfo.lastY = tapInfo.y;
+    }
+  } else {
+    tapInfo.lastAt = 0; // 拖动过或者按在别处：这次不算点击，双击窗口重新计数
+  }
 }
 barEl.addEventListener('pointerdown', beginDrag);
 barEl.addEventListener('pointerup', finishDrag);
 barEl.addEventListener('pointercancel', finishDrag);
 window.addEventListener('blur', finishDrag);
+// 拖动时窗口跟着光标走，页面内的坐标几乎不动，所以位移用屏幕坐标累计
+window.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  const d = Math.abs(e.screenX - tapInfo.x) + Math.abs(e.screenY - tapInfo.y);
+  if (d > tapInfo.moved) tapInfo.moved = d;
+});
 
 // ---------- 边缘拉伸 ----------
 // 右/底/右下角三块热区（右侧停靠时右换成左），按住拖就能改宽/改高，松手把尺寸存进配置

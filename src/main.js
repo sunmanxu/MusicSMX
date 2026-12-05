@@ -2965,6 +2965,19 @@ ipcMain.handle('pick-dir', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
+// 2026-12-05：缺失歌曲右键「指定本地文件」——选一首音频把这条缺失指过去（单文件）
+ipcMain.handle('pick-audio-file', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: '指定这首歌的音频文件',
+    properties: ['openFile'],
+    filters: [
+      { name: '音频文件', extensions: ['mp3', 'flac', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'mp4', 'webm', 'aif', 'aiff'] },
+      { name: '所有文件', extensions: ['*'] }
+    ]
+  });
+  return r.canceled ? null : r.filePaths[0];
+});
+
 ipcMain.handle('show-item-in-folder', (e, filePath) => {
   try {
     const { shell } = require('electron');

@@ -1269,6 +1269,8 @@ function computeView() {
     if (S.filterField === 'album' && t.album !== S.filterValue) return false;
     // 缺失筛选（统计区「X 首缺失（占位）」右键进入）：占位 + 文件缺失保留条目都算「丢失」
     if (S.filterField === 'missing' && !t.isPlaceholder) return false;
+    // 文件缺失筛选（统计区「X 首文件缺失（条目保留）」右键进入）：只显示文件消失但条目留着的
+    if (S.filterField === 'missing-file' && !t.isMissing) return false;
     if (!kw) return true;
     return matchSearch(t, tokens);
   });
@@ -2275,7 +2277,8 @@ function renderStats() {
   const realCount = total - missingCount - placeholderCount;
   let parts = ['<b>' + realCount + '</b> 首曲目'];
   if (missingCount > 0) {
-    parts.push('<span style="color: #ff9800;">' + missingCount + ' 首文件缺失（条目保留）</span>');
+    // 右键出菜单（筛选这些文件缺失的条目），跟占位那行同样的交互
+    parts.push('<span id="missing-stat" style="color: #ff9800; cursor: context-menu;" title="右键可筛选出这些文件缺失的条目">' + missingCount + ' 首文件缺失（条目保留）</span>');
   }
   if (placeholderCount > 0) {
     // 半透明红：信息弱化但可读，太扎眼（#f44336 全饱和）会抢主内容的视觉焦点
@@ -2291,7 +2294,9 @@ function renderStats() {
     const fieldName = S.filterField === 'artist' ? '歌手' : '专辑';
     const label = S.filterField === 'missing'
       ? '筛选：缺失歌曲 ✕ 退出'
-      : '筛选' + fieldName + '：' + S.filterValue + ' ✕ 退出';
+      : S.filterField === 'missing-file'
+        ? '筛选：文件缺失 ✕ 退出'
+        : '筛选' + fieldName + '：' + S.filterValue + ' ✕ 退出';
     parts.push('<span class="filter-tag" id="filter-tag" role="button" title="点击退出筛选">' + label + '</span>');
   }
   $('stats').innerHTML = parts.join('<br>');
@@ -9004,12 +9009,13 @@ document.addEventListener('contextmenu', (e) => {
     menu.querySelectorAll('.ctx-item').forEach(item => {
       const action = item.dataset.action;
       if (isPlaceholder) {
-        // 占位/缺失歌曲只留：「复制歌曲名称」（第一项）、「补全信息」、两个平台外链和「删除歌曲」。
-        // 占位 = 本地根本没这首歌，复制歌名去别处搜索 / 在线看页面反而最有用。
-        item.style.display = (action === 'copy-track-name' || action === 'delete-track' || action === 'online-qqmusic' || action === 'online-netease' || action === 'complete-info') ? '' : 'none';
+        // 占位/缺失歌曲只留：「复制歌曲名称」（第一项）、「指定本地文件」、「补全信息」、
+        // 两个平台外链和「删除歌曲」。占位 = 本地根本没这首歌，
+        // 要么复制歌名去别处搜索，要么直接指一个本地文件把它补回来。
+        item.style.display = (action === 'copy-track-name' || action === 'assign-track-file' || action === 'delete-track' || action === 'online-qqmusic' || action === 'online-netease' || action === 'complete-info') ? '' : 'none';
       } else {
-        // 正常歌曲不显示「复制歌曲名称」（那是缺失歌曲菜单的第一项专属）
-        item.style.display = (action === 'copy-track-name') ? 'none' : '';
+        // 正常歌曲不显示「复制歌曲名称」/「指定本地文件」（那是缺失歌曲菜单专属）
+        item.style.display = (action === 'copy-track-name' || action === 'assign-track-file') ? 'none' : '';
       }
     });
   }
@@ -9099,6 +9105,7 @@ function hideAllCtxMenus() {
   $('context-menu').hidden = true;
   $('batch-context-menu').hidden = true;
   $('placeholder-ctx-menu').hidden = true;
+  $('missing-ctx-menu').hidden = true;
   const albumMenu = $('album-online-menu');
   if (albumMenu) albumMenu.hidden = true;
   const onlineMenu = $('online-track-menu');
@@ -9219,10 +9226,23 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('#placeholder-ctx-menu')) {
     $('placeholder-ctx-menu').hidden = true;
   }
+  if (!e.target.closest('#missing-ctx-menu')) {
+    $('missing-ctx-menu').hidden = true;
+  }
   if (!e.target.closest('#folder-ctx-menu')) {
     $('folder-ctx-menu').hidden = true;
   }
 });
+
+// 捕获阶段兜底：行内有些元素会 stopPropagation（歌手/专辑格、缩略图等），
+// 光靠上面的 click 冒泡收不掉右键菜单，所以任何按下（只要不在菜单里）都先收掉。
+// 只收这五个右键菜单，别动 album-online-menu / 电台 / 回收站那些自己管开关的菜单，
+// 免得把它们的点击也一起打断。
+document.addEventListener('pointerdown', (e) => {
+  if (e.target && e.target.closest && e.target.closest('.context-menu, .ctx-menu')) return;
+  ['context-menu', 'batch-context-menu', 'placeholder-ctx-menu', 'missing-ctx-menu', 'folder-ctx-menu']
+    .forEach((id) => { const m = $(id); if (m) m.hidden = true; });
+}, true);
 
 // ---------- 资料库文件夹右键菜单（移除该文件夹） ----------
 let folderCtxRoot = null;
@@ -9255,29 +9275,62 @@ document.querySelectorAll('#folder-ctx-menu .ctx-item').forEach(item => {
   });
 });
 
-// ---------- 占位统计右键菜单（左侧「X 首缺失（占位）」） ----------
-$('stats').addEventListener('contextmenu', (e) => {
-  const tag = e.target.closest('#placeholder-stat');
-  if (!tag) return;
-  e.preventDefault();
-  const placeholders = S.tracks.filter(t => t.isPlaceholder && !t.isMissing);
-  if (!placeholders.length) return;
-  closeAllFloatMenus();
-  const menu = $('placeholder-ctx-menu');
-  $('placeholder-ctx-title').textContent = placeholders.length + ' 首缺失（占位）';
+// ---------- 统计区右键菜单（「X 首缺失（占位）」/「X 首文件缺失（条目保留）」） ----------
+// 菜单统一贴光标摆，越界就往里挪（两个菜单共用，别各写一份坐标计算）
+function placeCtxMenu(menu, clientX, clientY) {
   menu.hidden = false;
   menu.style.visibility = 'hidden';
   menu.style.left = '0px';
   menu.style.top = '0px';
   const mw = menu.offsetWidth || 180;
   const mh = menu.offsetHeight || 80;
-  let x = e.clientX, y = e.clientY;
+  let x = clientX, y = clientY;
   if (x + mw > window.innerWidth) x = window.innerWidth - mw - 5;
-  if (y + mh > window.innerHeight) y = Math.max(5, e.clientY - mh);
+  if (y + mh > window.innerHeight) y = Math.max(5, clientY - mh);
   menu.style.left = x + 'px';
   menu.style.top = y + 'px';
   menu.style.visibility = 'visible';
+}
+
+$('stats').addEventListener('contextmenu', (e) => {
+  const missingTag = e.target.closest('#missing-stat');
+  const placeholderTag = e.target.closest('#placeholder-stat');
+  if (!missingTag && !placeholderTag) return;
+  e.preventDefault();
+  // 文件缺失（条目保留）：筛选 / 重新扫描找回
+  if (missingTag) {
+    const missing = S.tracks.filter(t => t.isMissing);
+    if (!missing.length) return;
+    closeAllFloatMenus();
+    const menu = $('missing-ctx-menu');
+    $('missing-ctx-title').textContent = missing.length + ' 首文件缺失（条目保留）';
+    placeCtxMenu(menu, e.clientX, e.clientY);
+    return;
+  }
+  const placeholders = S.tracks.filter(t => t.isPlaceholder && !t.isMissing);
+  if (!placeholders.length) return;
+  closeAllFloatMenus();
+  const menu = $('placeholder-ctx-menu');
+  $('placeholder-ctx-title').textContent = placeholders.length + ' 首缺失（占位）';
+  placeCtxMenu(menu, e.clientX, e.clientY);
 });
+
+document.querySelectorAll('#missing-ctx-menu .ctx-item').forEach(item => {
+  item.addEventListener('click', () => {
+    const action = item.dataset.action;
+    $('missing-ctx-menu').hidden = true;
+    if (action === 'rescan-missing-file') { refreshAllFolders(); return; }
+    if (action !== 'filter-missing-file') return;
+    // 再点一次 = 退出筛选
+    if (S.filterField === 'missing-file') { clearTrackFilter(); return; }
+    pushNav();
+    S.filterField = 'missing-file';
+    S.filterValue = '文件缺失';
+    renderList();
+    toast('已筛选：仅显示文件缺失的歌曲（点统计区的筛选标签可退出）');
+  });
+});
+
 document.querySelectorAll('#placeholder-ctx-menu .ctx-item').forEach(item => {
   item.addEventListener('click', () => {
     const action = item.dataset.action;
@@ -9341,9 +9394,86 @@ function repairPlaceholders() {
   toast(`已修复 ${replaceMap.size} 首（曲库里找到了同曲）`);
 }
 
+// 2026-12-05：缺失/占位条目右键「指定本地文件…」——弹文件选择框，选一首音频把这条指过去。
+// 指定完就地变成可播放的正常条目（不再占位/缺失），歌名歌手保留原条目信息，
+// 时长、根目录按真实文件补；歌单/收藏/歌词调速里引用的旧路径一并迁到新路径。
+function migrateTrackPathRefs(oldPath, newPath) {
+  if (!oldPath || !newPath || oldPath === newPath) return;
+  if (S.favorites && S.favorites.has(oldPath)) {
+    S.favorites.delete(oldPath);
+    S.favorites.add(newPath);
+  }
+  (S.playlists || []).forEach(pl => {
+    if (pl && Array.isArray(pl.tracks)) {
+      pl.tracks = pl.tracks.map(p => (p === oldPath ? newPath : p));
+    }
+  });
+  if (Array.isArray(S.importedTrackOrder)) {
+    S.importedTrackOrder = S.importedTrackOrder.map(p => (p === oldPath ? newPath : p));
+  }
+  if (S.lyricsCache && S.lyricsCache.has(oldPath)) {
+    const v = S.lyricsCache.get(oldPath);
+    S.lyricsCache.delete(oldPath);
+    S.lyricsCache.set(newPath, v);
+  }
+  try {
+    const m = lyricOffsetsMap();
+    if (oldPath in m) {
+      m[newPath] = m[oldPath];
+      delete m[oldPath];
+    }
+  } catch (e) { /* 调速表拿不到就算了，不影响主流程 */ }
+}
+
+async function assignTrackFile(track) {
+  if (!track) return;
+  if (!window.mb || !window.mb.pickAudioFile) { toast('当前版本不支持指定本地文件'); return; }
+  const file = await window.mb.pickAudioFile();
+  if (!file) return;                       // 用户取消
+  await applyAssignedFile(track, file);
+}
+
+// 选定文件之后的落地逻辑单独拆出来：读标签 → 改条目 → 清缺失标记 → 存盘重绘。
+// （拆开是为了能单独验证/复用，不用每次都真弹一次系统文件框）
+async function applyAssignedFile(track, file) {
+  // 这个文件已经在曲库里了：不重复插一条，提示一下就好
+  const dup = S.tracks.find(x => x !== track && x.path && x.path.toLowerCase() === file.toLowerCase());
+  if (dup) { toast('这个音频已经在曲库里了：' + (dup.title || '未命名')); return; }
+  let found = null;
+  try {
+    const scanned = await window.mb.scan([file], false);
+    found = scanned && scanned[0] ? scanned[0] : null;
+  } catch (e) { found = null; }
+  if (!found) { toast('读不到这个音频文件，换一个试试'); return; }
+
+  const oldPath = track.path;
+  const oldTitle = track.title;
+  track.path = found.path;
+  // 歌名/歌手保留原条目（用户是把"这首歌"指过去）；原条目缺失空字段才用文件的补
+  track.title = oldTitle || found.title || track.title;
+  track.artist = track.artist || found.artist || '';
+  track.album = track.album || found.album || '';
+  track.duration = found.duration || 0;
+  // 根目录跟着真实文件走：在曲库文件夹里就归到那个根，否则用文件所在目录
+  const inLibRoot = [...(S.folders || [])].find(root => {
+    const r = String(root || '').toLowerCase();
+    const p = String(found.path || '').toLowerCase();
+    return r && (p.startsWith(r + '\\') || p.startsWith(r + '/'));
+  });
+  track.root = inLibRoot || found.root || track.root;
+  track.isPlaceholder = false;
+  track.isMissing = false;
+  delete track.missingSince;
+  migrateTrackPathRefs(oldPath, track.path);
+  saveConfig();
+  renderList();
+  renderFolders();
+  renderStats();
+  toast('已指定文件：' + (track.title || '未命名') + '（现在可正常播放）');
+}
+
 // 多选批量操作（批量加歌单的二级菜单跟着右键位置弹出）
-let lastCtxX = 0, lastCtxY = 0;
-document.addEventListener('contextmenu', (e) => { lastCtxX = e.clientX; lastCtxY = e.clientY; });
+let lastCtxX = 0, lastCtxY = 0;document.addEventListener('contextmenu', (e) => { lastCtxX = e.clientX; lastCtxY = e.clientY; });
 document.querySelectorAll('#batch-context-menu .ctx-item').forEach(item => {
   item.addEventListener('click', async () => {
     const action = item.dataset.action;
@@ -9453,6 +9583,10 @@ document.querySelectorAll('#context-menu .ctx-item').forEach(item => {
         break;
       case 'import-lyrics':
         openLyricsImportModal(track);
+        break;
+      case 'assign-track-file':
+        // 缺失/占位条目：选一个本地音频把这条指过去（不用再导入整张歌单）
+        assignTrackFile(track);
         break;
       case 'edit-title':
         openEditModal(track, 'title');
@@ -14015,7 +14149,7 @@ syncLyricStyleUI();
 // 点击，浮层就"点别处不缩回"；捕获监听先于一切 stopPropagation 执行，无死角。
 const POPOVER_IDS = ['theme-popover', 'desktop-lyric-menu', 'settings-modal', 'batch-menu', 'sort-menu', 'minibar-pop'];
 // 右键菜单家族（fixed 定位、z-index 2600 统一层级，见 style.css）
-const RIGHT_MENU_IDS = ['context-menu', 'batch-context-menu', 'placeholder-ctx-menu', 'album-online-menu', 'radio-context-menu', 'recycle-context-menu', 'online-track-menu', 'folder-ctx-menu'];
+const RIGHT_MENU_IDS = ['context-menu', 'batch-context-menu', 'placeholder-ctx-menu', 'missing-ctx-menu', 'album-online-menu', 'radio-context-menu', 'recycle-context-menu', 'online-track-menu', 'folder-ctx-menu'];
 // 互斥总闸：收起所有浮层 + 右键菜单 + 动态歌单二级菜单。
 // 任何"打开新浮层/新菜单"的入口都先调它，杜绝两类历史 bug：
 // ① 右键菜单叠在外观/设置浮层上（右键是 contextmenu 事件，不触发左键捕获关闭）；

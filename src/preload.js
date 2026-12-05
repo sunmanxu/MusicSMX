@@ -67,6 +67,7 @@ try {
     saveLyricOffset: (payload) => ipcRenderer.invoke('save-lyric-offset', payload || {}),
     saveLyricOffsetTag: (payload) => ipcRenderer.invoke('save-lyric-offset-tag', payload || {}),
     pickDir: () => ipcRenderer.invoke('pick-dir'),
+    pickAudioFile: () => ipcRenderer.invoke('pick-audio-file'),
     dirname: dirname,
     showItemInFolder: (p) => ipcRenderer.invoke('show-item-in-folder', p),
     openFolder: (p) => ipcRenderer.invoke('open-folder', p),
