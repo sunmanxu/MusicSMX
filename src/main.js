@@ -3090,6 +3090,71 @@ ipcMain.handle('check-update', async () => {
   }
 });
 
+// ---------- 自动更新（electron-updater）----------
+// 2026-12-05：改成「提示式自动更新」——检查 → 后台下载（差分，只拉变化的块）→
+// 界面提示「重启并更新」，用户点一下就在原地静默安装并自动重启，不再跳浏览器手动下包。
+// 只有打包版才有 app-update.yml（electron-builder 生成，里面的 github provider 来自 package.json 的 publish）；
+// 开发版或初始化失败时退回下面的 GitHub API 检查 + 浏览器下载。
+let updater = null;
+function getUpdater() {
+  if (updater !== null) return updater;
+  try {
+    const { autoUpdater } = require('electron-updater');
+    autoUpdater.autoDownload = true;          // 发现新版本就后台开始下，省一次点击
+    autoUpdater.autoInstallOnAppQuit = false; // 装不装、什么时候装，由用户点按钮决定
+    autoUpdater.logger = {
+      info() {}, warn() {}, debug() {},
+      error(...a) { console.error('[updater]', ...a); }
+    };
+    const send = (payload) => {
+      try { if (win && !win.isDestroyed()) win.webContents.send('update-status', payload); } catch (e) {}
+    };
+    autoUpdater.on('checking-for-update', () => send({ state: 'checking' }));
+    autoUpdater.on('update-available', (info) => send({ state: 'available', version: info && info.version }));
+    autoUpdater.on('update-not-available', () => send({ state: 'none', version: app.getVersion() }));
+    autoUpdater.on('download-progress', (p) => send({
+      state: 'downloading',
+      percent: Math.round((p && p.percent) || 0),
+      bps: (p && p.bytesPerSecond) || 0,
+      total: (p && p.total) || 0
+    }));
+    autoUpdater.on('update-downloaded', (info) => send({ state: 'ready', version: info && info.version }));
+    autoUpdater.on('error', (err) => send({ state: 'error', error: err ? (err.message || String(err)) : '未知错误' }));
+    updater = autoUpdater;
+  } catch (e) {
+    console.error('[updater] 初始化失败：', e && e.message);
+    updater = false;
+  }
+  return updater;
+}
+
+// 渲染层点「检查更新」：打包版交给 electron-updater（结果靠 update-status 事件回推），
+// 开发版/不可用则返回 manual，让渲染层走原来那套 GitHub API 检查 + 浏览器下载。
+ipcMain.handle('update-check', () => {
+  const up = (app.isPackaged && !process.env.MUSICSMX_DISABLE_AUTOUPDATE) ? getUpdater() : false;
+  if (!up) return { ok: true, mode: 'manual' };
+  try {
+    const p = up.checkForUpdates();
+    if (p && typeof p.catch === 'function') p.catch((err) => {
+      try { if (win && !win.isDestroyed()) win.webContents.send('update-status', { state: 'error', error: err && (err.message || String(err)) }); } catch (e) {}
+    });
+  } catch (e) {
+    return { ok: true, mode: 'manual' };
+  }
+  return { ok: true, mode: 'auto' };
+});
+
+// 渲染层点「重启并更新」：静默安装（NSIS /S），装完自动把软件拉起来。
+ipcMain.handle('update-install', () => {
+  const up = getUpdater();
+  if (!up) return { ok: false, error: '当前版本不支持自动安装' };
+  setImmediate(() => {
+    try { up.quitAndInstall(true, true); }
+    catch (e) { try { up.quitAndInstall(); } catch (e2) {} }
+  });
+  return { ok: true };
+});
+
 // ---------- 写入音乐文件元数据（ID3标签） ----------
 const { execFile } = require('child_process');
 

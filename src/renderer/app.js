@@ -8778,23 +8778,79 @@ $('btn-save-settings').addEventListener('click', async () => {
 // ---------- 版本号与检查更新 ----------
 // 版本号两处显示：侧栏底部角标 + 设置面板左下角。数据统一来自主进程
 // app.getVersion()（打包后 = package.json 的 version）。
-// 检查更新：查 GitHub Releases 最新版；有更新时按钮变「去下载」，点它开浏览器下载 setup.exe。
+// 检查更新（2026-12-05 改成「提示式自动更新」）：
+//   打包版 → 主进程用 electron-updater 检查并后台下载（差分，只拉变化的块），
+//            这里只跟着 update-status 事件改文案；下好后按钮变「重启并更新 vX.Y.Z」，
+//            点一下就在原地静默装完并自动重开，不再跳浏览器手动下包。
+//   开发版 / electron-updater 不可用 → 主进程回 mode:'manual'，仍走原来的
+//            GitHub API 检查 + 浏览器下载（否则开发时点一下就没反应）。
 let lastUpdateResult = null;
+let updatePhase = 'idle';
+let updateReadyVersion = '';
+
+function updateBtnReset(text) {
+  const btn = $('btn-check-update');
+  if (!btn) return;
+  btn.dataset.busy = '';
+  delete btn.dataset.download;
+  btn.textContent = text || '检查更新';
+}
+
+// 主进程推来的更新状态：一条事件驱动整个按钮文案，避免渲染层自己也轮询
+function applyUpdateState(p) {
+  if (!p || !p.state) return;
+  const btn = $('btn-check-update');
+  if (!btn) return;
+  updatePhase = p.state;
+  if (p.state === 'checking') {
+    btn.dataset.busy = '1';
+    btn.textContent = '检查中…';
+  } else if (p.state === 'available') {
+    btn.dataset.busy = '1';
+    btn.textContent = '准备下载…';
+  } else if (p.state === 'downloading') {
+    btn.dataset.busy = '1';
+    btn.textContent = '下载中 ' + (p.percent || 0) + '%';
+  } else if (p.state === 'ready') {
+    updateReadyVersion = p.version || '';
+    btn.dataset.busy = '';
+    btn.dataset.download = 'install';
+    btn.textContent = '重启并更新' + (p.version ? ' v' + p.version : '');
+    const ver = appCurrentVersion || (lastUpdateResult && lastUpdateResult.current) || '';
+    if ($('settings-version-label')) $('settings-version-label').textContent = (ver ? 'v' + ver : '') + ' · 新版本已就绪';
+    toast('新版本已下载好，点「重启并更新」就装好并自动重开');
+  } else if (p.state === 'none') {
+    updateBtnReset('检查更新');
+    lastUpdateResult = { ok: true, current: p.version || '', updateAvailable: false };
+    toast('已是最新版本 v' + (p.version || ''));
+  } else if (p.state === 'error') {
+    updateBtnReset('检查更新');
+    toast('检查更新失败：' + (p.error || '网络错误'));
+  }
+}
+if (mb.onUpdateStatus) { try { mb.onUpdateStatus(applyUpdateState); } catch (e) {} }
 
 async function runUpdateCheck() {
   const btn = $('btn-check-update');
   if (btn.dataset.busy === '1') return;
   btn.dataset.busy = '1';
-  const origText = btn.textContent;
   btn.textContent = '检查中…';
+  let mode = 'manual';
+  try {
+    if (mb.updateCheck) {
+      const r = await mb.updateCheck();
+      mode = (r && r.mode) || 'manual';
+    }
+  } catch (e) { mode = 'manual'; }
+  if (mode === 'auto') return;   // 打包版：后面全由 update-status 事件接手
+  // 开发版旧路径：查 GitHub Releases，有更新就把按钮改成「去下载」（浏览器）
   let res;
   try {
     res = await mb.checkUpdate();
   } catch (e) {
     res = { ok: false, error: e && e.message || String(e) };
   }
-  btn.dataset.busy = '';
-  btn.textContent = origText;
+  updateBtnReset('检查更新');
   if (!res.ok) {
     toast('检查更新失败：' + (res.error || '网络错误'));
     return;
@@ -8804,7 +8860,7 @@ async function runUpdateCheck() {
     toast('发现新版本 v' + res.latest + '（当前 v' + res.current + '）');
     // 两个入口都切成「去下载」：设置按钮 + 侧栏角标
     btn.textContent = '去下载 v' + res.latest;
-    btn.dataset.download = '1';
+    btn.dataset.download = 'page';
     const v = $('app-version');
     if (v) v.textContent = 'v' + res.current + ' · 有新版本';
     if ($('settings-version-label')) $('settings-version-label').textContent = 'v' + res.current + ' · 有新版本 v' + res.latest;
@@ -8814,6 +8870,14 @@ async function runUpdateCheck() {
 }
 
 function openUpdateDownload() {
+  const btn = $('btn-check-update');
+  // 已下载好：就在原地静默安装 + 自动重启
+  if (btn && btn.dataset.download === 'install') {
+    if (mb.updateInstall) {
+      mb.updateInstall().then(r => { if (r && !r.ok) toast(r.error || '安装失败'); }).catch(() => toast('安装失败'));
+    }
+    return;
+  }
   if (!lastUpdateResult || !lastUpdateResult.updateAvailable) {
     runUpdateCheck();
     return;
@@ -8821,22 +8885,22 @@ function openUpdateDownload() {
   mb.openExternal(lastUpdateResult.downloadUrl || lastUpdateResult.htmlUrl || 'https://github.com/sunmanxu/MusicSMX/releases');
 }
 
-// 设置面板的检查更新按钮：第一次点=检查，有更新后变成「去下载」直接开浏览器
+// 设置面板的检查更新按钮：检查 → 下载中 → 重启并更新，都在同一个按钮上
 $('btn-check-update').addEventListener('click', () => {
-  if ($('btn-check-update').dataset.download === '1') {
-    openUpdateDownload();
-  } else {
-    runUpdateCheck();
-  }
+  const d = $('btn-check-update').dataset.download;
+  if (d) openUpdateDownload(); else runUpdateCheck();
 });
 
-// 侧栏底部版本角标：点击 = 有更新就下载，否则检查
+// 侧栏底部版本角标：点击 = 有更新就去装/下载，否则检查
 $('app-version').addEventListener('click', openUpdateDownload);
 
+
 // 启动时填版本号（侧栏 + 设置面板），加载失败静默留空
+let appCurrentVersion = '';
 (async () => {
   try {
     const ver = await mb.getAppVersion();
+    appCurrentVersion = String(ver || '');
     const text = 'v' + ver;
     const corner = $('app-version');
     if (corner) corner.textContent = text;

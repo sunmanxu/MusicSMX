@@ -74,6 +74,13 @@ try {
     scanLocalCache: (coverDir, lyricsDir, legacyDirs) => ipcRenderer.invoke('scan-local-cache', { coverDir, lyricsDir, legacyDirs }),
     reindexCache: (targetDir, sourceDirs) => ipcRenderer.invoke('reindex-cache', { targetDir, sourceDirs }),
     checkDir: (dir) => ipcRenderer.invoke('check-dir', { dir }),
+    updateCheck: () => ipcRenderer.invoke('update-check'),
+    updateInstall: () => ipcRenderer.invoke('update-install'),
+    onUpdateStatus: (cb) => {
+      const h = (e, payload) => { try { cb(payload); } catch (err) {} };
+      ipcRenderer.on('update-status', h);
+      return () => ipcRenderer.removeListener('update-status', h);
+    },
     readCoverFile: (filePath) => ipcRenderer.invoke('read-cover-file', { filePath }),
     readLyricsFile: (filePath) => ipcRenderer.invoke('read-lyrics-file', { filePath }),
     searchSongInfo: (artist, title) => ipcRenderer.invoke('search-song-info', { artist, title }),
