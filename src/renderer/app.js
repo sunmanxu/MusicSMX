@@ -2285,6 +2285,10 @@ function renderStats() {
     parts.push('<span id="placeholder-stat" style="color: rgba(244, 67, 54, 0.55); cursor: context-menu;" title="右键可删除全部占位条目">' + placeholderCount + ' 首缺失（占位）</span>');
   }
   parts.push('<b>' + S.folders.size + '</b> 个文件夹');
+  // 有缺失/占位时给一个一键补齐入口（联网搜同名歌曲下载，顶回原条目）
+  if (missingCount + placeholderCount > 0) {
+    parts.push('<span class="filter-tag" id="fix-missing-stat" role="button" title="联网自动搜索、下载这些缺失歌曲并顶回原条目">一键补齐 ' + (missingCount + placeholderCount) + ' 首</span>');
+  }
   // 多选状态：Ctrl/Shift 多选后显示，点击 ✕ 清除
   if (S.multiSel.size > 1) {
     parts.push('<span class="filter-tag" id="multi-sel-tag" role="button" title="点击清除多选（ESC 也可）">已选 ' + S.multiSel.size + ' 首 ✕ 清除</span>');
@@ -2313,6 +2317,13 @@ function renderStats() {
     multiTag.addEventListener('click', (e) => {
       e.stopPropagation();
       clearMultiSel();
+    });
+  }
+  const fixTag = $('fix-missing-stat');
+  if (fixTag) {
+    fixTag.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openMdlBatch();
     });
   }
 }
@@ -9435,16 +9446,17 @@ async function assignTrackFile(track) {
 
 // 选定文件之后的落地逻辑单独拆出来：读标签 → 改条目 → 清缺失标记 → 存盘重绘。
 // （拆开是为了能单独验证/复用，不用每次都真弹一次系统文件框）
-async function applyAssignedFile(track, file) {
+async function applyAssignedFile(track, file, opts) {
+  const quiet = !!(opts && opts.quiet);
   // 这个文件已经在曲库里了：不重复插一条，提示一下就好
   const dup = S.tracks.find(x => x !== track && x.path && x.path.toLowerCase() === file.toLowerCase());
-  if (dup) { toast('这个音频已经在曲库里了：' + (dup.title || '未命名')); return; }
+  if (dup) { if (!quiet) toast('这个音频已经在曲库里了：' + (dup.title || '未命名')); return 'dup'; }
   let found = null;
   try {
     const scanned = await window.mb.scan([file], false);
     found = scanned && scanned[0] ? scanned[0] : null;
   } catch (e) { found = null; }
-  if (!found) { toast('读不到这个音频文件，换一个试试'); return; }
+  if (!found) { if (!quiet) toast('读不到这个音频文件，换一个试试'); return 'unreadable'; }
 
   const oldPath = track.path;
   const oldTitle = track.title;
@@ -9453,7 +9465,7 @@ async function applyAssignedFile(track, file) {
   track.title = oldTitle || found.title || track.title;
   track.artist = track.artist || found.artist || '';
   track.album = track.album || found.album || '';
-  track.duration = found.duration || 0;
+  track.duration = found.duration > 0 ? found.duration : (track.duration || 0);
   // 根目录跟着真实文件走：在曲库文件夹里就归到那个根，否则用文件所在目录
   const inLibRoot = [...(S.folders || [])].find(root => {
     const r = String(root || '').toLowerCase();
@@ -9469,7 +9481,8 @@ async function applyAssignedFile(track, file) {
   renderList();
   renderFolders();
   renderStats();
-  toast('已指定文件：' + (track.title || '未命名') + '（现在可正常播放）');
+  if (!quiet) toast('已指定文件：' + (track.title || '未命名') + '（现在可正常播放）');
+  return 'ok';
 }
 
 // 多选批量操作（批量加歌单的二级菜单跟着右键位置弹出）
@@ -14261,3 +14274,456 @@ $('win-max').addEventListener('click', () => {
   }, 100);
 });
 $('win-close').addEventListener('click', () => { if (mb.closeWindow) mb.closeWindow(); });
+
+// ==================== 在线搜歌面板（2026-12-15） ====================
+// 走主进程内置的 music-dl 引擎（聚合咪咕 / 酷狗 / 酷我 / QQ）：
+// 搜到可试听（独立 audio，不干扰主播放器），也可直接下载进曲库并自动入库。
+const mdlState = { items: [], playing: -1, loading: false };
+
+function mdlEl(id) { return document.getElementById(id); }
+
+// 下载落点：优先用第一个曲库目录；没有曲库就报错提示先添加文件夹
+function mdlLibraryDir() {
+  const first = S.folders && S.folders.size ? [...S.folders.keys()][0] : null;
+  return first || null;
+}
+
+function openMusicDLPanel(prefill) {
+  const panel = mdlEl('musicdl-panel');
+  if (!panel) return;
+  panel.hidden = false;
+  const input = mdlEl('mdl-input');
+  if (prefill) input.value = prefill;
+  setTimeout(() => { input.focus(); input.select(); }, 30);
+}
+
+function closeMusicDLPanel() {
+  const panel = mdlEl('musicdl-panel');
+  if (!panel || panel.hidden) return;
+  panel.hidden = true;
+  // 关面板顺手停掉试听，避免声音在后台继续
+  const audio = mdlEl('mdl-audio');
+  if (audio && !audio.paused) { audio.pause(); audio.removeAttribute('src'); audio.load(); }
+  mdlState.playing = -1;
+  renderMdlRows();
+}
+
+function mdlStatus(text) {
+  const el = mdlEl('mdl-status');
+  if (el) el.textContent = text;
+}
+
+async function runMdlSearch() {
+  if (mdlState.loading) return;
+  const input = mdlEl('mdl-input');
+  const q = (input && input.value || '').trim();
+  if (!q) { mdlStatus('先输入歌名或歌手'); return; }
+  const sources = [...document.querySelectorAll('#mdl-sources input:checked')].map(i => i.dataset.src);
+  if (!sources.length) { mdlStatus('至少勾选一个音源'); return; }
+
+  mdlState.loading = true;
+  const goBtn = mdlEl('mdl-go');
+  if (goBtn) { goBtn.disabled = true; goBtn.textContent = '搜索中'; }
+  mdlStatus('正在从 ' + sources.length + ' 个音源搜索…');
+  const list = mdlEl('mdl-list');
+  if (list) list.innerHTML = '<div class="mdl-empty">搜索中，酷我可能需要几秒钟…</div>';
+
+  try {
+    const res = await mb.musicdlSearch(q, sources);
+    if (!res || !res.ok) throw new Error((res && res.error) || '搜索失败');
+    mdlState.items = res.items || [];
+    renderMdlRows();
+    mdlStatus(mdlState.items.length
+      ? '共 ' + mdlState.items.length + ' 条结果 · 下载会自动进曲库'
+      : '没搜到结果，换个关键词或音源试试');
+  } catch (err) {
+    mdlState.items = [];
+    if (list) list.innerHTML = '<div class="mdl-empty">搜索失败：' + escapeHtml(err.message || String(err)) + '</div>';
+    mdlStatus('搜索失败');
+  } finally {
+    mdlState.loading = false;
+    if (goBtn) { goBtn.disabled = false; goBtn.textContent = '搜索'; }
+  }
+}
+
+function renderMdlRows() {
+  const list = mdlEl('mdl-list');
+  if (!list) return;
+  if (!mdlState.items.length) {
+    list.innerHTML = '<div class="mdl-empty">输入关键词，从多个音源一起搜；搜到可直接试听或下载进曲库</div>';
+    return;
+  }
+  const srcLabel = { migu: '咪咕', kugou: '酷狗', kuwo: '酷我', qq: 'QQ' };
+  list.innerHTML = mdlState.items.map((it, i) => {
+    const cover = it.cover
+      ? '<img class="mdl-cover" src="' + escapeHtml(it.cover) + '" loading="lazy" onerror="this.style.visibility=\'hidden\'">'
+      : '<div class="mdl-cover"></div>';
+    const meta = [it.artist, it.album].filter(Boolean).join(' · ');
+    const playing = mdlState.playing === i;
+    return '<div class="mdl-row' + (playing ? ' playing' : '') + '" data-idx="' + i + '">'
+      + cover
+      + '<div class="mdl-info"><div class="mdl-title">' + escapeHtml(it.title) + '</div>'
+      + '<div class="mdl-meta">' + escapeHtml(meta) + '</div></div>'
+      + '<span class="mdl-badge">' + escapeHtml(srcLabel[it.source] || it.source) + '</span>'
+      + '<span class="mdl-dur">' + (it.duration ? fmtTime(it.duration) : '--:--') + '</span>'
+      + '<button class="mdl-btn mdl-play' + (playing ? ' active' : '') + '" data-act="play">' + (playing ? '停止' : '试听') + '</button>'
+      + '<button class="mdl-btn mdl-dl" data-act="dl">下载</button>'
+      + '</div>';
+  }).join('');
+}
+
+async function mdlTogglePreview(idx) {
+  const audio = mdlEl('mdl-audio');
+  const item = mdlState.items[idx];
+  if (!audio || !item) return;
+  if (mdlState.playing === idx) {
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    mdlState.playing = -1;
+    renderMdlRows();
+    return;
+  }
+  mdlStatus('正在取试听地址…');
+  try {
+    const res = await mb.musicdlStreamUrl(item);
+    if (!res || !res.ok) throw new Error((res && res.error) || '取不到试听地址');
+    audio.src = res.url;
+    await audio.play();
+    mdlState.playing = idx;
+    renderMdlRows();
+    mdlStatus('试听中：' + item.title + ' - ' + item.artist);
+  } catch (err) {
+    const msg = String(err.message || err);
+    toast('试听失败：' + (/40\d|50\d/.test(msg) ? '这个音源拿不到，换咪咕或酷我试试' : msg));
+    mdlStatus('试听失败');
+  }
+}
+
+async function mdlDownloadTrack(idx, btn) {
+  const item = mdlState.items[idx];
+  const dir = mdlLibraryDir();
+  if (!dir) { toast('还没有曲库文件夹，先在左侧添加一个'); return; }
+  if (!item) return;
+  if (btn) { btn.disabled = true; btn.textContent = '准备…'; }
+  mdlStatus('正在下载：' + item.title);
+  try {
+    const res = await mb.musicdlDownload(item, dir);
+    if (!res || !res.ok) throw new Error((res && res.error) || '下载失败');
+    if (btn) btn.textContent = '完成';
+    toast('已入库：' + item.title);
+    mdlStatus('已保存 ' + (res.file || '').split(/[\\/]/).pop() + (res.lyricFile ? '（含歌词）' : ''));
+    await addDownloadedTrack(res.file, dir);
+    setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = '下载'; } }, 1200);
+  } catch (err) {
+    if (btn) { btn.disabled = false; btn.textContent = '下载'; }
+    const msg = String(err.message || err);
+    // 引擎在「这个源拿不到这首歌」时会回 404/502（缺版权或需会员），给一句能指导操作的提示
+    const hint = /40\d|50\d/.test(msg) ? '这个音源拿不到这首歌，换咪咕或酷我试试' : msg;
+    toast('下载失败：' + hint);
+    mdlStatus('下载失败：' + hint);
+  }
+}
+
+// 下载完成的文件塞进曲库：优先补到同名的「缺失」条目上，否则新增一条
+async function addDownloadedTrack(file, root) {
+  if (!file) return;
+  try {
+    const scanned = await mb.scan([file], false);
+    if (!scanned || !scanned.length) return;
+    const t = scanned[0];
+    t.root = root || t.root;
+    t.addedTime = Date.now();
+    const idx = findRecoverMatch(t);
+    if (idx >= 0) {
+      replacePlaceholderAt(idx, t, t.addedTime);
+    } else {
+      S.tracks.push(t);
+    }
+    S.folders.set(t.root, S.tracks.filter(x => x.root === t.root).length);
+    renderFolders();
+    renderList();
+    saveConfig();
+  } catch (err) {
+    // 入库失败不影响文件已落盘
+    console.warn('下载后的入库失败:', err);
+  }
+}
+
+// ---- 事件绑定 ----
+(function bindMusicDL() {
+  const btn = mdlEl('btn-online');
+  if (btn) btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const panel = mdlEl('musicdl-panel');
+    if (panel && !panel.hidden) closeMusicDLPanel();
+    else openMusicDLPanel();
+  });
+  const closeBtn = mdlEl('mdl-close');
+  if (closeBtn) closeBtn.addEventListener('click', closeMusicDLPanel);
+  const goBtn = mdlEl('mdl-go');
+  if (goBtn) goBtn.addEventListener('click', runMdlSearch);
+  const input = mdlEl('mdl-input');
+  if (input) input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); runMdlSearch(); }
+    if (e.key === 'Escape') closeMusicDLPanel();
+  });
+  const list = mdlEl('mdl-list');
+  if (list) list.addEventListener('click', (e) => {
+    const btnEl = e.target.closest('.mdl-btn');
+    if (!btnEl) return;
+    const row = btnEl.closest('.mdl-row');
+    if (!row) return;
+    const idx = Number(row.dataset.idx);
+    if (!Number.isFinite(idx)) return;
+    if (btnEl.dataset.act === 'play') mdlTogglePreview(idx);
+    else if (btnEl.dataset.act === 'dl') mdlDownloadTrack(idx, btnEl);
+  });
+  // 点面板外面收起（捕获阶段，确保行内 stopPropagation 也拦不住）
+  document.addEventListener('pointerdown', (e) => {
+    const panel = mdlEl('musicdl-panel');
+    if (!panel || panel.hidden) return;
+    if (e.target.closest && (e.target.closest('#musicdl-panel') || e.target.closest('#btn-online'))) return;
+    closeMusicDLPanel();
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeMusicDLPanel();
+  });
+  // 下载进度（主进程按 track.id 推）
+  if (mb && mb.onMusicdlProgress) {
+    mb.onMusicdlProgress((p) => {
+      if (!p) return;
+      const idx = mdlState.items.findIndex(it => it.id === p.id);
+      if (idx < 0) return;
+      const row = document.querySelector('#mdl-list .mdl-row[data-idx="' + idx + '"] .mdl-dl');
+      if (row) row.textContent = '下载 ' + p.percent + '%';
+    });
+  }
+})();
+
+// ==================== 一键补齐缺失音乐（2026-12-15） ====================
+// 缺失/占位条目逐首去咪咕 / 酷我搜「歌名 + 歌手 + 时长」最接近的版本，下载到曲库后
+// 用 applyAssignedFile 把文件指回原条目：位置、歌单顺序、收藏全都保留，不会多出重复条目。
+const mdlBatch = { running: false, stop: false, targets: [], cur: 0, done: 0, ok: 0, fail: 0, total: 0, dlId: '', dir: '' };
+
+function mdlBatchEl(id) { return document.getElementById(id); }
+
+function mdlBatchSetStatus(text) {
+  const el = mdlBatchEl('mdl-batch-status');
+  if (el) el.textContent = text;
+}
+
+function mdlBatchRowStatus(i, text, cls) {
+  const el = document.querySelector('#mdl-batch-list .mdl-batch-row[data-idx="' + i + '"] [data-st]');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'mdl-batch-st' + (cls ? ' ' + cls : '');
+}
+
+function mdlBatchRender() {
+  const list = mdlBatchEl('mdl-batch-list');
+  if (!list) return;
+  if (!mdlBatch.targets.length) {
+    list.innerHTML = '<div class="mdl-empty">没有缺失的歌需要补齐</div>';
+    return;
+  }
+  list.innerHTML = mdlBatch.targets.map((t, i) => {
+    const meta = [t.artist && t.artist !== '未知歌手' ? t.artist : '', t.isMissing ? '文件缺失' : '未下载']
+      .filter(Boolean).join(' · ');
+    return '<div class="mdl-batch-row" data-idx="' + i + '">'
+      + '<div class="mdl-info"><div class="mdl-title">' + escapeHtml(t.title || '未知歌曲') + '</div>'
+      + '<div class="mdl-meta">' + escapeHtml(meta) + '</div></div>'
+      + '<span class="mdl-batch-st" data-st>等待</span>'
+      + '</div>';
+  }).join('');
+}
+
+// 候选打分：歌名必须对得上（去注释后相同 / 主标题相同），版本标签冲突（现场、remix、伴奏）直接淘汰；
+// 歌手一致、时长接近（QQ 歌单自带时长，通常误差在 1 秒内）加分最多。
+function mdlCandScore(track, cand) {
+  const tTitle = String(track.title || '').trim();
+  const cTitle = String(cand.title || '').trim();
+  if (!tTitle || !cTitle || tTitle === '未知歌曲') return -1;
+  const lt = looseTitleOf(tTitle);
+  const lc = looseTitleOf(cTitle);
+  const bt = baseTitleOf(track);
+  const bc = baseTitleOf({ title: cTitle, album: cand.album || '' });
+  const sameLoose = !!lt && lt === lc;
+  const sameBase = !!bt && bt === bc;
+  if (!sameLoose && !sameBase) return -1;
+
+  const vsT = versionSigOf(track);
+  const vsC = versionSigOf({ title: cTitle, album: cand.album || '' });
+  if (vsT && vsC && vsT !== vsC) return -1;
+
+  let score = sameLoose ? 60 : 40;
+  if (vsT && vsT === vsC) score += 20;
+  // 歌手对不上直接重罚：宁可这一首留着手动指定，也不要把别人的翻唱/改编塞进歌单
+  if (artistLooseMatch(track.artist, cand.artist)) score += 30; else score -= 35;
+
+  const d1 = Number(track.duration) || 0;
+  const d2 = Number(cand.duration) || 0;
+  if (d1 > 0 && d2 > 0) {
+    const diff = Math.abs(d1 - d2);
+    if (diff <= 3) score += 40;
+    else if (diff <= 8) score += 22;
+    else if (diff <= 20) score += 4;
+    else score -= 60;
+  }
+  return score;
+}
+
+// 低于这个分不自动下载——宁可留着让用户手动「指定本地文件」，也不塞错歌
+const MDL_BATCH_MIN_SCORE = 80;
+
+function mdlRankCandidates(track, items) {
+  const lossless = !!(mdlBatchEl('mdl-batch-lossless') || {}).checked;
+  return (items || [])
+    .map(it => {
+      const s = mdlCandScore(track, it);
+      // 分数相同再按音源偏好挑：默认优先酷我（mp3/m4a 体积小、补一批不炸盘），勾了无损优先咪咕
+      const bonus = it.source === (lossless ? 'migu' : 'kuwo') ? 6 : 0;
+      return { item: it, score: s + bonus };
+    })
+    .filter(x => x.score >= MDL_BATCH_MIN_SCORE)
+    .sort((a, b) => b.score - a.score)
+    .map(x => x.item);
+}
+
+// 搜索关键词候选：带括号的版本注释、多歌手写法会把引擎搞混，逐级退让
+//   1) 主标题 + 第一个歌手   2) 主标题   3) 主标题前 40 字
+function mdlQueryList(track) {
+  const base = baseTitleOf(track) || String(track.title || '').trim();
+  const firstArtist = String(track.artist || '')
+    .split(/[/、,&×+;；]|\s+(?:featuring|feat|ft)\.?\s+/i)[0]
+    .replace(/[（(［\[【][^）)］\]】]*[）)］\]】]/g, '')
+    .trim();
+  const out = [];
+  const push = (q) => {
+    const v = String(q || '').trim();
+    if (v && v !== '未知歌曲' && out.indexOf(v) < 0 && out.length < 3) out.push(v);
+  };
+  if (base) {
+    if (firstArtist && firstArtist !== '未知歌手') push(base + ' ' + firstArtist);
+    push(base);
+    if (base.length > 40) push(base.slice(0, 40));
+  }
+  return out;
+}
+
+async function mdlFillOneMissing(track) {
+  const queries = mdlQueryList(track);
+  if (!queries.length) return { ok: false, reason: '没有歌名' };
+  let cands = [];
+  let lastErr = '';
+  for (const q of queries) {
+    let search = null;
+    try { search = await mb.musicdlSearch(q, ['migu', 'kuwo']); } catch (e) { search = null; }
+    if (!search || !search.ok) { lastErr = '搜索失败'; continue; }
+    cands = mdlRankCandidates(track, search.items || []);
+    if (cands.length) break;
+  }
+  if (!cands.length) return { ok: false, reason: lastErr || '没搜到匹配版本' };
+  // 一个源下不下来就换下一个候选（不同音源命中情况差很多），最多试 3 个
+  for (const best of cands.slice(0, 3)) {
+    mdlBatch.dlId = best.id;
+    const res = await mb.musicdlDownload(best, mdlBatch.dir);
+    if (!res || !res.ok) { lastErr = '音源拿不到'; continue; }
+    const applied = await applyAssignedFile(track, res.file, { quiet: true });
+    if (applied === 'ok') return { ok: true, cand: best };
+    if (applied === 'dup') return { ok: false, reason: '曲库已有同文件' };
+    lastErr = '读不到音频';
+  }
+  return { ok: false, reason: lastErr || '音源拿不到' };
+}
+
+async function startMdlBatch(targets) {
+  if (mdlBatch.running) return;
+  const dir = mdlLibraryDir();
+  if (!dir) { toast('还没有曲库文件夹，先在左侧添加一个'); return; }
+  if (!targets || !targets.length) { toast('没有缺失的歌需要补齐'); return; }
+
+  mdlBatch.running = true;
+  mdlBatch.stop = false;
+  mdlBatch.dir = dir;
+  mdlBatch.targets = targets.slice();
+  mdlBatch.cur = 0;
+  mdlBatch.done = 0;
+  mdlBatch.ok = 0;
+  mdlBatch.fail = 0;
+  mdlBatch.total = targets.length;
+  mdlBatch.dlId = '';
+  mdlBatchRender();
+  mdlBatchEl('mdl-batch').hidden = false;
+  if (mdlBatchEl('mdl-batch-stop')) mdlBatchEl('mdl-batch-stop').disabled = false;
+  mdlBatchSetStatus('共 ' + targets.length + ' 首，开始补齐…');
+
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i];
+    mdlBatch.cur = i;
+    if (mdlBatch.stop) { mdlBatchRowStatus(i, '已停止'); continue; }
+    if (!t.isMissing && !t.isPlaceholder) { mdlBatchRowStatus(i, '已可播放', 'ok'); continue; }
+    mdlBatchRowStatus(i, '搜索中…', 'run');
+    mdlBatchSetStatus('(' + (i + 1) + '/' + targets.length + ') 搜索：' + (t.title || ''));
+    let out;
+    try { out = await mdlFillOneMissing(t); }
+    catch (err) { out = { ok: false, reason: String((err && err.message) || err).slice(0, 40) }; }
+    mdlBatch.dlId = '';
+    mdlBatch.done++;
+    if (out.ok) {
+      mdlBatch.ok++;
+      const src = out.cand && out.cand.source === 'migu' ? '咪咕' : '酷我';
+      mdlBatchRowStatus(i, '已补齐 · ' + src, 'ok');
+    } else {
+      mdlBatch.fail++;
+      mdlBatchRowStatus(i, out.reason || '没找到', 'bad');
+    }
+    mdlBatchSetStatus('(' + mdlBatch.done + '/' + mdlBatch.total + ') 已补齐 ' + mdlBatch.ok + ' 首 · 未成功 ' + mdlBatch.fail + ' 首');
+  }
+
+  mdlBatch.running = false;
+  mdlBatch.dlId = '';
+  renderList();
+  renderFolders();
+  renderStats();
+  saveConfig();
+  mdlBatchSetStatus(mdlBatch.stop
+    ? ('已停止：补齐 ' + mdlBatch.ok + ' 首')
+    : ('完成：补齐 ' + mdlBatch.ok + ' 首' + (mdlBatch.fail ? '，' + mdlBatch.fail + ' 首没找到' : '')));
+  toast('补齐完成：' + mdlBatch.ok + ' 首' + (mdlBatch.fail ? '，' + mdlBatch.fail + ' 首没找到' : ''));
+  if (mdlBatchEl('mdl-batch-stop')) mdlBatchEl('mdl-batch-stop').disabled = true;
+}
+
+function openMdlBatch() {
+  const targets = S.tracks.filter(t => t.isMissing || t.isPlaceholder);
+  if (!targets.length) { toast('没有缺失的歌需要补齐'); return; }
+  startMdlBatch(targets);
+}
+
+// 关闭：还在跑就先停（当前这首下完为止），不让它在后台偷偷改曲库
+function closeMdlBatch() {
+  if (mdlBatch.running) mdlBatch.stop = true;
+  const box = mdlBatchEl('mdl-batch');
+  if (box) box.hidden = true;
+}
+
+(function bindMdlBatch() {
+  const stopBtn = mdlBatchEl('mdl-batch-stop');
+  if (stopBtn) stopBtn.addEventListener('click', () => {
+    mdlBatch.stop = true;
+    mdlBatchSetStatus('正在停止，当前这首下完就停…');
+    stopBtn.disabled = true;
+  });
+  const closeBtn = mdlBatchEl('mdl-batch-close');
+  if (closeBtn) closeBtn.addEventListener('click', closeMdlBatch);
+  document.addEventListener('keydown', (e) => {
+    const box = mdlBatchEl('mdl-batch');
+    if (e.key === 'Escape' && box && !box.hidden) closeMdlBatch();
+  });
+  if (mb && mb.onMusicdlProgress) {
+    mb.onMusicdlProgress((p) => {
+      if (!p || !mdlBatch.running || !mdlBatch.dlId || p.id !== mdlBatch.dlId) return;
+      mdlBatchRowStatus(mdlBatch.cur, '下载 ' + p.percent + '%', 'run');
+    });
+  }
+})();

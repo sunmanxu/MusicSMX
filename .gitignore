@@ -7,7 +7,9 @@ release-*/
 userData/
 
 # 大体积二进制（84MB ffmpeg，README 有下载说明）
-bin/
+# 例外：搜歌引擎随仓库走（见文件末尾），所以这里用 bin/* 而不是 bin/
+bin/*
+!bin/KTakeMusicDL.exe
 
 # SMTC 系统媒体会话助手：源码在 build/smtc/，编译产物由 npm run build:smtc 生成
 build/smtc/out/

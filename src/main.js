@@ -1,11 +1,12 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, shell, screen, globalShortcut, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, shell, screen, globalShortcut, net, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const devHooks = require('./dev-hooks');
 const { scanPaths, isAudioFile, readMeta } = require('./metadata');
 const online = require('./online');
+const { MusicDL } = require('./musicdl');
 const SmtcBridge = require('./smtc-bridge');
 
 // Windows 任务栏/窗口图标：必须显式传给 BrowserWindow，否则回落到 electron.exe 自带的
@@ -2357,6 +2358,33 @@ function initSmtcBridge() {
 }
 
 app.whenReady().then(() => {
+  // 试听代理：smxstream://local/audio?u=<引擎直链>
+  // 主进程用 Node 的 fetch 去拉（不走系统代理），把音频流原样回给 <audio>。
+  try {
+    protocol.handle('smxstream', async (request) => {
+      try {
+        const u = new URL(request.url);
+        const target = decodeURIComponent(u.searchParams.get('u') || '');
+        if (!/^https?:\/\//i.test(target)) return new Response('bad target', { status: 400 });
+        const range = request.headers.get('range');
+        const res = await fetch(target, {
+          headers: range ? { Range: range } : {},
+          signal: AbortSignal.timeout(180000)
+        });
+        const headers = new Headers();
+        for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+          const v = res.headers.get(h);
+          if (v) headers.set(h, v);
+        }
+        if (!headers.get('content-type')) headers.set('content-type', 'audio/mpeg');
+        if (!headers.get('accept-ranges')) headers.set('accept-ranges', 'bytes');
+        return new Response(res.body, { status: res.status, headers });
+      } catch (err) {
+        return new Response('stream failed: ' + (err && err.message), { status: 502 });
+      }
+    });
+  } catch (e) { /* 自定义协议注册失败不影响其它功能 */ }
+
   try {
     const cfg = loadConfig();
     if (cfg && cfg.settings && typeof cfg.settings.closeToTray === 'boolean') {
@@ -3166,6 +3194,75 @@ ipcMain.handle('update-install', () => {
     catch (e) { try { up.quitAndInstall(); } catch (e2) {} }
   });
   return { ok: true };
+});
+
+// 在线搜歌试听：本机 127.0.0.1 的直链要让 <audio> 能播。
+// Chromium 的网络栈会走系统代理（装了 Clash 之类的机器上，localhost 请求被代理拦成 404），
+// Node 侧 fetch 不走系统代理，所以这里用自定义协议把媒体请求转给主进程去拉，绕开代理。
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'smxstream',
+  privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, bypassCSP: true, corsEnabled: true }
+}]);
+
+// ---------- 在线搜歌（内置 music-dl 助手）----------
+// 助手是 KTake 里的 KTakeMusicDL.exe：本地起 HTTP 服务，聚合咪咕/酷狗/酷我/QQ 的搜索与下载。
+function getMusicDLPath() {
+  const name = process.platform === 'win32' ? 'KTakeMusicDL.exe' : 'KTakeMusicDL';
+  const devPath = path.join(__dirname, '..', 'bin', name);
+  if (fs.existsSync(devPath)) return devPath;
+  if (process.env.PORTABLE_EXECUTABLE_DIR) {
+    const portablePath = path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'bin', name);
+    if (fs.existsSync(portablePath)) return portablePath;
+  }
+  const resPath = path.join(process.resourcesPath, 'bin', name);
+  if (fs.existsSync(resPath)) return resPath;
+  return null;
+}
+
+let musicDL = null;
+function getMusicDL() {
+  if (!musicDL) {
+    musicDL = new MusicDL({
+      exePath: getMusicDLPath(),
+      workDir: path.join(app.getPath('userData'), 'musicdl')
+    });
+  }
+  return musicDL;
+}
+app.on('will-quit', () => { try { if (musicDL) musicDL.stop(); } catch (e) {} });
+
+// ---------- 在线搜歌：聚合搜索 / 试听直链 / 下载入库 ----------
+ipcMain.handle('musicdl-search', async (e, { query, sources }) => {
+  try {
+    const items = await getMusicDL().search(query, sources);
+    return { ok: true, items };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err), items: [] };
+  }
+});
+
+ipcMain.handle('musicdl-stream-url', async (e, { track }) => {
+  try {
+    const raw = await getMusicDL().streamUrl(track || {});
+    // 交给主进程代理拉流（见上方 smxstream 协议说明）
+    return { ok: true, url: 'smxstream://local/audio?u=' + encodeURIComponent(raw) };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
+
+ipcMain.handle('musicdl-download', async (e, { track, dir }) => {
+  try {
+    const target = String(dir || '').trim();
+    if (!target) return { ok: false, error: '没有可用的曲库目录' };
+    const sender = e.sender;
+    const result = await getMusicDL().download(track || {}, target, {
+      onProgress: p => { try { if (!sender.isDestroyed()) sender.send('musicdl-progress', { id: track && track.id, percent: p }); } catch (err) {} }
+    });
+    return { ok: true, ...result };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
 });
 
 // ---------- 写入音乐文件元数据（ID3标签） ----------

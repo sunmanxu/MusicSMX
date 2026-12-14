@@ -88,6 +88,15 @@ try {
     searchArtistOnline: (artist) => ipcRenderer.invoke('search-artist-online', { artist }),
     searchAlbumOnline: (album) => ipcRenderer.invoke('search-album-online', { album }),
     searchSongsOnline: (keyword) => ipcRenderer.invoke('search-online-songs', { keyword }),
+    // 在线搜歌（内置 music-dl 助手）：聚合搜索 / 试听直链 / 下载入库
+    musicdlSearch: (query, sources) => ipcRenderer.invoke('musicdl-search', { query, sources }),
+    musicdlStreamUrl: (track) => ipcRenderer.invoke('musicdl-stream-url', { track }),
+    musicdlDownload: (track, dir) => ipcRenderer.invoke('musicdl-download', { track, dir }),
+    onMusicdlProgress: (cb) => {
+      const h = (_e, payload) => { try { cb(payload); } catch (err) {} };
+      ipcRenderer.on('musicdl-progress', h);
+      return () => ipcRenderer.removeListener('musicdl-progress', h);
+    },
     getDownloadLink: (artist, title, duration) => ipcRenderer.invoke('get-download-link', { artist, title, duration }),
     resolveOnlinePage: (payload) => ipcRenderer.invoke('resolve-online-page', payload),
     completeTrackInfo: (payload) => ipcRenderer.invoke('complete-track-info', payload),

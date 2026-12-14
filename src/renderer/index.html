@@ -53,6 +53,9 @@
     </div>
     <!-- 顶栏工具按钮 -->
     <div class="top-tools">
+      <button id="btn-online" class="ctl" title="在线搜歌（咪咕 / 酷狗 / 酷我 / QQ）">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.2 2.4 3.4 5.5 3.4 9s-1.2 6.6-3.4 9c-2.2-2.4-3.4-5.5-3.4-9S9.8 5.4 12 3z"/></svg>
+      </button>
       <div class="batch-wrap">
         <button id="btn-batch" class="ctl" title="工具">
           <!-- 工具箱图标（2026-11-22 用户要求）：提手 + 箱体 + 搭扣 -->
@@ -1700,6 +1703,51 @@
     <button type="button" id="mb-toggle" class="lo-btn" style="flex:1;padding:7px 0">显示 / 收起悬浮条</button>
   </div>
 </div>
+
+<!-- 在线搜歌浮层：聚合咪咕 / 酷狗 / 酷我 / QQ，可试听、可下载入库 -->
+<div id="musicdl-panel" class="mdl-panel" hidden>
+  <div class="mdl-head">
+    <div class="mdl-search">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <input id="mdl-input" type="text" placeholder="搜歌名 / 歌手，回车搜索" spellcheck="false">
+      <button id="mdl-go" class="mdl-go">搜索</button>
+    </div>
+    <div class="mdl-sources" id="mdl-sources">
+      <label class="mdl-src"><input type="checkbox" data-src="migu" checked><span>咪咕</span></label>
+      <label class="mdl-src"><input type="checkbox" data-src="kuwo" checked><span>酷我</span></label>
+      <label class="mdl-src"><input type="checkbox" data-src="kugou"><span>酷狗</span></label>
+      <label class="mdl-src"><input type="checkbox" data-src="qq"><span>QQ</span></label>
+    </div>
+  </div>
+  <div class="mdl-list" id="mdl-list">
+    <div class="mdl-empty">输入关键词，从多个音源一起搜；搜到可直接试听或下载进曲库</div>
+  </div>
+  <div class="mdl-foot">
+    <span id="mdl-status">下载会保存到曲库目录并自动入库（含歌词）</span>
+    <button id="mdl-close" class="mdl-close">关闭</button>
+  </div>
+</div>
+<!-- 一键补齐缺失音乐：逐首联网搜索、下载，顶回原来的缺失条目 -->
+<div id="mdl-batch" class="mdl-panel mdl-batch" hidden>
+  <div class="mdl-head">
+    <div class="mdl-batch-head">
+      <div class="mdl-batch-title">一键补齐缺失音乐</div>
+      <label class="mdl-src" title="勾选后优先拿咪咕的无损（文件大、慢一些）">
+        <input type="checkbox" id="mdl-batch-lossless"><span>优先无损</span>
+      </label>
+    </div>
+    <div class="mdl-batch-hint" id="mdl-batch-hint">按「歌名 + 歌手 + 时长」在咪咕 / 酷我找最接近的版本，下载完自动顶回原来那条（连同歌词），不新增重复条目</div>
+  </div>
+  <div class="mdl-list" id="mdl-batch-list"></div>
+  <div class="mdl-foot">
+    <span id="mdl-batch-status">准备中…</span>
+    <span class="mdl-batch-btns">
+      <button id="mdl-batch-stop" class="mdl-close">停止</button>
+      <button id="mdl-batch-close" class="mdl-close">关闭</button>
+    </span>
+  </div>
+</div>
+<audio id="mdl-audio" preload="none"></audio>
 <script src="app.js"></script>
 </body>
 </html>
