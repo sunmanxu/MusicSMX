@@ -1520,6 +1520,11 @@
          左区放「返回 + 歌词胶囊」，胶囊贴左区右端，紧挨播放模式按钮左边。 -->
     <div class="pf-controls">
       <div class="pf-side pf-side-left">
+        <!-- 返回按钮（2026-12-17 第三版）：本来绝对定位钉在页面左下角，圆心比播放键低 11px；
+             现在直接放进控制栏左区，由 flex 垂直居中 —— 和「播放」键同一水平线，且不再有圆底。 -->
+        <button class="pf-back-btn" id="pf-close" title="返回（Esc / 鼠标侧键）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
         <!-- 歌词控制胶囊（2026-12-17 第二版）：行距滑块去掉（固定 1.6），
              只剩同步速度与字号；高度跟播放模式按钮一致，压缩成一条短胶囊 -->
         <div class="pf-lyric-capsule" id="pf-lyric-capsule">
@@ -1588,11 +1593,7 @@
     </div>
   </div>
 
-  <!-- 返回按钮（2026-12-17 从顶部栏挪到这里）：直接挂在整页上，
-       左 24px / 离窗口底 12px / 48px 见方，和主界面播放栏左下角那张专辑缩略图完全重合。 -->
-  <button class="pf-back-btn" id="pf-close" title="返回（Esc / 鼠标侧键）">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-  </button>
+  <!-- 返回按钮已挪进底部控制栏左区（和「播放」键同一水平线），这里只留占位注释 -->
 </div>
 <div class="window-controls">
   <button id="btn-mini-bar" class="win-ctrl" title="缩成悬浮条（右键设置）">

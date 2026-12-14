@@ -6794,8 +6794,10 @@ function resetPFWordBox(box) {
 
 function updatePFWordFill() {
   if (!pf.open) return;
+  // 注意：这里只认 .has-words，不要再带上 .pf-lyric-text —— 双语模式下原文那层是
+  // .pf-bi-orig.has-words（不是 .pf-lyric-text），带上前缀会匹配不到，逐字就整行不动。
   const box = pf.lastActiveEl
-    ? (pf.lastActiveEl.querySelector('.pf-lyric-text.has-words')
+    ? (pf.lastActiveEl.querySelector('.has-words')
        || (pf.lastActiveEl.classList.contains('has-words') ? pf.lastActiveEl : null))
     : null;
   if (!box) {
@@ -6978,7 +6980,8 @@ function renderPFLyricsBi(container, lines) {
       const box = div.firstElementChild;
       const a = box && box.querySelector('.pf-bi-orig');
       const b = box && box.querySelector('.pf-bi-trans');
-      if (a) a.textContent = lines[i].text || '';
+      // 原文这一层走 setLyricText：有逐字数据时会重建成 .pf-word，复用/重建都照顾到
+      if (a) setLyricText(a, 'orig', lines[i]);
       if (b) {
         b.textContent = lines[i].ttext || '';
         b.style.display = String(lines[i].ttext || '').trim() ? '' : 'none';
@@ -7007,7 +7010,9 @@ function pfMakeBiText(line) {
   box.className = 'pf-lyric-text pf-bi';
   const a = document.createElement('span');
   a.className = 'pf-bi-orig';
-  a.textContent = line.text || '';
+  // 双语模式以前原文只写纯文本，导致开着「逐字」也整行一起亮（用户以为逐字坏了）。
+  // 这里把原文交给 setLyricText 统一处理：有逐字数据就拆成 .pf-word，逐字填充就能取到。
+  setLyricText(a, 'orig', line);
   const b = document.createElement('span');
   b.className = 'pf-bi-trans';
   b.textContent = line.ttext || '';
@@ -8831,8 +8836,15 @@ $('btn-save-settings').addEventListener('click', async () => {
     window.mb.setAutostart($('set-autostart').checked).catch(() => toast('开机自启设置失败'));
   }
   // 逐字开关变化后重渲染歌词，立即生效
-  if (wordBefore !== S.settings.wordLyrics && pf.lyrics && pf.lyrics.length) {
-    renderPFLyrics(pf.lyrics);
+  if (wordBefore !== S.settings.wordLyrics) {
+    // 从「整行」切到「逐字」时，当前这首歌的歌词对象里可能压根没有 words
+    // （歌词是在开关还关着的时候解析的，parseLyrics 那时跳过了 synthWordTimings）。
+    // 不补这一步，设置里打开逐字后当前这首仍然整行点亮，要切歌才生效。
+    if (S.settings.wordLyrics) {
+      if (S.lyrics && S.lyrics.length) synthWordTimings(S.lyrics);
+      if (pf.lyrics && pf.lyrics.length) synthWordTimings(pf.lyrics);
+    }
+    if (pf.lyrics && pf.lyrics.length) renderPFLyrics(pf.lyrics);
     renderLyricsLines();
   }
   $('settings-modal').hidden = true;
@@ -13160,11 +13172,12 @@ applyVolume();
         : Math.max(0, Math.min(1, Number(S.settings.uiTransparency)));
       saveConfig();
     }
-    // 一次性迁移（2026-12-17 v1.6.1）：逐字点亮改回默认开（上一版默认关）。
-    // 捎带把上一版那条「翻成关」的迁移作废 —— 只翻这一次，之后用户在设置里关掉算数。
-    if (S.settings.lyricWordDefaultOn !== true) {
+    // 一次性迁移（2026-12-17 v1.6.1 修订）：逐字点亮改回默认开。
+    // 用一把全新的钥匙 lyricWordOnV161 只翻一次 —— 旧钥匙 lyricWordDefaultOn 会被上一版
+    // 的「翻成关」迁移顺手写成 true，拿它当判据会导致有些配置永远翻不回来（表现为一直是整行点亮）。
+    if (S.settings.lyricWordOnV161 !== true) {
       S.settings.wordLyrics = true;
-      S.settings.lyricWordDefaultOn = true;
+      S.settings.lyricWordOnV161 = true;
       saveConfig();
     }
     // 一次性迁移（2026-12-17 v1.6.1）：歌词字号默认 1.2×（老配置里可能是别的值，

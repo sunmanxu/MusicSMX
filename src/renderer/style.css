@@ -64,6 +64,9 @@ html, body {
   align-items: center;
   gap: 16px;
   padding: 0 16px;
+  /* 顶栏是 #app 网格项：默认 min-width:auto 会把自己的 min-content 顶成整列宽度，
+     窄窗下（右侧要让位给窗口按钮）整个界面会被撑宽 40px 并裁掉右边缘。 */
+  min-width: 0;
   background: var(--bg-elev);
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
@@ -78,6 +81,26 @@ html, body {
    根本不会派发给页面，捕获监听也收不到，浮层就"点顶栏空白不缩回"。
    浮层全关后恢复原生拖拽，不影响平时拖窗口。 */
 body.popover-open #topbar { -webkit-app-region: no-drag; }
+
+/* 窄窗顶栏让位（2026-12-16）：窗口按钮是 fixed 覆盖层，稳定占右侧约 204px。
+   原来顶栏是固定宽度左对齐排列，窗口一缩到 1000px 以下，右侧工具按钮
+   （在线搜歌/工具箱/主题/设置）就被压在 ✕ 按钮底下。这里在窄窗给右侧留白，
+   并让搜索框吃掉剩余空间，保证工具区永远停在窗口按钮左边。 */
+@media (max-width: 1000px) {
+  #topbar { gap: 10px; padding-right: 212px; }
+  #topbar .search-wrap {
+    flex: 1 1 auto;
+    width: auto;
+    max-width: 290px;
+    min-width: 130px;
+  }
+}
+@media (max-width: 840px) {
+  /* 再窄一档：logo 只留 S 图标，排序胶囊收窄，给工具区腾出 40px 以上 */
+  #topbar .logo span { display: none; }
+  #topbar .search-wrap { min-width: 110px; }
+  #btn-sort { max-width: 130px; }
+}
 
 /* 窗口控制按钮（无边框窗口，fixed定位始终在最上层，纯线条无底色） */
 .window-controls {
@@ -1248,6 +1271,15 @@ body.dragging #content::after {
   font-weight: 500;
 }
 .ctl.ctl-text span { line-height: 1; }
+/* 排序按钮上的歌单名（如「QQ音乐：我喜欢」）在窄窗里会被压成两行、顶出 32px 胶囊。
+   这里固定单行 + 省略号，让它在 780 最小窗下自动收成「QQ音乐：我喜…」。 */
+#btn-sort { max-width: 230px; }
+#btn-sort #sort-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
 /* 桌面歌词入口用「词」字当图标：2026-11-19 用户要求去掉字外面一圈方章描边，
    只留字本身，视觉重量和 16px 线性图标对得上。 */
 .ctl-glyph {
@@ -2652,34 +2684,30 @@ body.dragging #content::after {
   flex-shrink: 0;
   max-width: 46vw;
 }
-/* 返回按钮（2026-12-17：从顶部栏挪到页面左下角）
-   主界面播放栏那张专辑缩略图是「左 24px、离底 12px、48px 见方」，这里照抄同一组数，
-   两个页面切来切去按钮不会跳位置。 */
+/* 返回按钮（2026-12-17 第三版）：原来是绝对定位钉在页面左下角（left 24 / bottom 12 / 48px 圆底），
+   圆心比底部控制栏的「播放」键低 11px，看着不齐。现在改成一个普通的 flex 项，放进 .pf-side-left，
+   由 align-items:center 跟「播放」键自动同高；圆底去掉，只留箭头本身，
+   悬停改成箭头变亮 + 轻微放大，不再出现「一个圆」的观感。 */
 .pf-back-btn {
-  position: absolute;
-  left: 24px;
-  bottom: 12px;
-  z-index: 7;
-  width: 48px;
-  height: 48px;
+  width: clamp(30px, 3.2vh, 44px);
+  height: clamp(30px, 3.2vh, 44px);
   flex-shrink: 0;
+  padding: 0;
   border: none;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.68);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.18s, transform 0.18s, opacity 0.45s ease;
-  /* 悬浮在这块区域上的都是拖拽层，按钮必须单独排除，否则点不动 */
+  transition: color 0.18s, transform 0.18s, opacity 0.45s ease;
+  /* 这块是窗口拖拽区，按钮必须单独排除，否则点不动 */
   -webkit-app-region: no-drag;
 }
-.pf-back-btn:hover {
-  background: rgba(255, 255, 255, 0.24);
-  transform: scale(1.06);
-}
-.pf-back-btn svg { pointer-events: none; width: 52%; height: 52%; }
+.pf-back-btn:hover { color: #fff; transform: scale(1.08); }
+.pf-back-btn:active { transform: scale(0.94); }
+.pf-back-btn svg { pointer-events: none; width: clamp(16px, 1.9vh, 22px); height: clamp(16px, 1.9vh, 22px); }
 
 /* 歌词控制胶囊（2026-12-17 第二版）：同步速度 + 字号
    上一版是钉在左下角的一条横胶囊，还带行距滑块；这一版行距固定 1.6 直接不要滑块，
@@ -3072,7 +3100,14 @@ body.dragging #content::after {
   color: rgba(255, 255, 255, 0.5);
   transition: color 0.3s ease;
 }
-.pf-lyric-line.active .pf-bi-trans { color: rgba(255, 255, 255, 0.86); }
+.pf-lyric-line.active .pf-bi-trans { color: rgba(255, 255, 255, 0.62); }
+/* 双语行里的逐字：原文是主行，未唱部分不能比译文还暗（否则整行看着像"译文才是主行"），
+   所以这一档单独把未唱亮度抬到 0.62，译文再压到 0.62 以下，主次才顺。 */
+.pf-lyric-line.active .pf-bi .pf-word {
+  background-image: linear-gradient(90deg,
+    #fff calc(var(--p, 0) * 100%),
+    rgba(255,255,255,0.62) calc(var(--p, 0) * 100%));
+}
 
 /* ---------- 逐字歌词（卡拉OK填充） ----------
    逐字数据来自酷狗 KRC / 网易云 YRC。
@@ -3085,9 +3120,11 @@ body.dragging #content::after {
 .pf-lyric-line.active .pf-word,
 .pf-lyric-row.active .pf-word {
   color: transparent;
+  /* 未唱部分 0.34（和普通歌词行同一个亮度），唱到的地方纯白 —— 对比拉满，
+     之前用 0.4，在浅色/亮海报封面上"扫光"几乎看不出来 */
   background-image: linear-gradient(90deg,
     #fff calc(var(--p, 0) * 100%),
-    rgba(255,255,255,0.4) calc(var(--p, 0) * 100%));
+    rgba(255,255,255,0.34) calc(var(--p, 0) * 100%));
   -webkit-background-clip: text;
   background-clip: text;
 }
@@ -3214,14 +3251,12 @@ body.dragging #content::after {
 }
 .pf-side-right { grid-column: 3; justify-self: end; padding-right: clamp(0px, 1.4vw, 26px); }
 .pf-center { grid-column: 2; }
-/* 左区（2026-12-17）：只装歌词胶囊，靠右收口 —— 胶囊右缘正好落在「播放模式」左边，
-   同时给左下角那颗 48px 返回按钮让出位置（24 + 48 + 16 = 88px 起）。 */
+/* 左区（2026-12-17 第三版）：「返回」钉在这区最左（= 底部栏内距），歌词胶囊贴右缘正好落在
+   「播放模式」左边；两端对齐，中间空隙随窗口宽度自适应，不用再给绝对定位的返回键预留 padding。 */
 .pf-side-left {
   grid-column: 1;
   justify-self: stretch;
-  justify-content: flex-end;
-  /* 回退量 = 88px 减去本来就在的左内距，长宽比不变时胶囊起点恒为 88px */
-  padding-left: max(0px, calc(88px - var(--pf-pad-x)));
+  justify-content: space-between;
 }
 #pf-mode {
   display: flex;
