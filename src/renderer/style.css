@@ -2652,11 +2652,16 @@ body.dragging #content::after {
   flex-shrink: 0;
   max-width: 46vw;
 }
-/* 顶部栏返回按钮（圆形半透明，悬停左移）。
-   2026-11-19：旁边的「正在播放」小字已去掉，按钮放大补上视觉重量。 */
+/* 返回按钮（2026-12-17：从顶部栏挪到页面左下角）
+   主界面播放栏那张专辑缩略图是「左 24px、离底 12px、48px 见方」，这里照抄同一组数，
+   两个页面切来切去按钮不会跳位置。 */
 .pf-back-btn {
-  width: clamp(40px, 4.2vh, 56px);
-  height: clamp(40px, 4.2vh, 56px);
+  position: absolute;
+  left: 24px;
+  bottom: 12px;
+  z-index: 7;
+  width: 48px;
+  height: 48px;
   flex-shrink: 0;
   border: none;
   border-radius: 50%;
@@ -2666,91 +2671,43 @@ body.dragging #content::after {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.18s, transform 0.18s;
-  /* 顶部栏整体是拖拽区，按钮必须单独排除，否则点不动 */
+  transition: background 0.18s, transform 0.18s, opacity 0.45s ease;
+  /* 悬浮在这块区域上的都是拖拽层，按钮必须单独排除，否则点不动 */
   -webkit-app-region: no-drag;
 }
 .pf-back-btn:hover {
   background: rgba(255, 255, 255, 0.24);
-  transform: translateX(-2px);
+  transform: scale(1.06);
 }
 .pf-back-btn svg { pointer-events: none; width: 52%; height: 52%; }
 
-/* 左下角歌词控制胶囊（2026-12-16）：行距 / 速度 / 字号
-   原来是窗口最右侧的竖向轨道（三组竖滑块 + 两列按钮），既不明显又挡歌词宽度。
-   现在做成一条横向胶囊，钉在左下角封面下方的空白区，和底部控制栏同族质感。 */
+/* 歌词控制胶囊（2026-12-17 第二版）：同步速度 + 字号
+   上一版是钉在左下角的一条横胶囊，还带行距滑块；这一版行距固定 1.6 直接不要滑块，
+   胶囊整体挪进底部控制栏左区，贴住「播放模式」按钮左边，高度跟按钮一模一样。 */
 .pf-lyric-capsule {
-  position: absolute;
-  left: clamp(20px, 3vw, 56px);
-  bottom: clamp(104px, 13.5vh, 158px);
-  z-index: 6;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 12px;
+  gap: 8px;
+  height: clamp(42px, 3.6vh, 62px);
+  padding: 0 12px;
   border-radius: 999px;
   background: rgba(16, 18, 22, 0.34);
   border: 1px solid rgba(255, 255, 255, 0.10);
   -webkit-backdrop-filter: blur(18px) saturate(1.2);
   backdrop-filter: blur(18px) saturate(1.2);
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.32);
-  opacity: 0.72;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.28);
+  opacity: 0.78;
+  flex-shrink: 0;
   transition: opacity 0.3s ease, background 0.3s ease;
   -webkit-app-region: no-drag;
 }
 .pf-lyric-capsule:hover { opacity: 1; background: rgba(16, 18, 22, 0.5); }
-.pf-cap-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-}
-.pf-cap-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.68);
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-.pf-cap-val {
-  font-size: 10.5px;
-  color: rgba(255, 255, 255, 0.6);
-  font-variant-numeric: tabular-nums;
-  min-width: 24px;
-  text-align: center;
-}
 .pf-cap-sep {
   width: 1px;
   height: 18px;
   background: rgba(255, 255, 255, 0.14);
   flex-shrink: 0;
 }
-/* 横向滑块：自绘细轨，已过段用主题橙填充（--fill 由 app.js 同步），
-   和外观面板里的「海报氛围」滑块同一种手感 */
-.pf-hslider {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 84px;
-  height: 3px;
-  border-radius: 2px;
-  background: linear-gradient(to right,
-    var(--accent) var(--fill, 0%),
-    rgba(255, 255, 255, 0.22) var(--fill, 0%));
-  outline: none;
-  cursor: pointer;
-}
-.pf-hslider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: #fff;
-  border: none;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
-  cursor: pointer;
-}
-.pf-hslider:focus-visible { outline: 1px solid rgba(255,255,255,0.5); outline-offset: 4px; }
 /* 胶囊里的速度/字号组：去掉竖排容器的底色，直接并进胶囊 */
 .pf-lyric-capsule .lyric-offset {
   background: transparent;
@@ -2962,45 +2919,8 @@ body.dragging #content::after {
   background: color-mix(in srgb, var(--accent) 30%, transparent);
   border-color: color-mix(in srgb, var(--accent) 60%, transparent);
 }
-/* 逐字 / 整行 开关：和「原文/翻译」放一排，但用左侧小圆点区分它是"模式开关"而非"列开关" */
-.pf-lyrics-word {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 12px;
-  margin-left: 2px;
-  background: rgba(255,255,255,0.05);
-  border: 1px dashed rgba(255,255,255,0.18);
-  border-radius: 6px;
-  color: rgba(255,255,255,0.55);
-  font-size: clamp(12px, 1.05vh, 16px);
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.15s;
-}
-.pf-lyrics-word:hover {
-  color: rgba(255,255,255,0.85);
-  background: rgba(255,255,255,0.12);
-  border-color: rgba(255,255,255,0.3);
-}
-.pf-lyrics-word .pf-word-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: rgba(255,255,255,0.3);
-  flex-shrink: 0;
-  transition: background 0.15s, box-shadow 0.15s;
-}
-.pf-lyrics-word.on {
-  color: #fff;
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  border-style: solid;
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-}
-.pf-lyrics-word.on .pf-word-dot {
-  background: var(--accent);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 80%, transparent);
-}
+/* 逐字 / 整行 开关：2026-12-17 起逐字默认常开、工具栏那颗按钮已去掉，
+   原来这套 .pf-lyrics-word 样式一并删掉（设置页里还有复选框可以退回整行点亮） */
 /* 本首没有翻译：只把按钮压暗，不再画红斜线（斜线压在字上像渲染坏了，
    点击时会有「本首暂无翻译歌词」的提示说明原因） */
 .pf-lyrics-mode.no-lyrics {
@@ -3195,15 +3115,14 @@ body.dragging #content::after {
   .pf-lyric-row .pf-lyric-cell[data-mode="roma"] { font-size: calc(clamp(12px, 2.9vw, 16px) * var(--lyric-scale, 1)); }
   /* 叠放后每行只占一列，空着的翻译/音译格子可以隐藏，避免留下空行 */
   .pf-lyric-row .pf-lyric-cell:has(.pf-lyric-text:empty) { display: none; }
-  /* 叠放布局已经没有"双列"，胶囊只留行距 / 速度 / 字号三组，不用再藏什么 */
-  /* 窄窗口：胶囊收窄一档，别压到封面和底部按钮 */
+  /* 叠放布局已经没有"双列"，胶囊只剩速度 / 字号两组 */
+  /* 窄窗口：胶囊收窄一档，别挤到播放模式按钮 */
   .pf-lyric-capsule {
-    left: 12px;
-    bottom: 84px;
-    gap: 7px;
-    padding: 6px 10px;
+    gap: 6px;
+    padding: 0 9px;
   }
-  .pf-hslider { width: 62px; }
+  .pf-lyric-capsule .lyric-offset .lo-btn { width: 19px; font-size: 13px; }
+  .pf-lyric-capsule .lyric-offset .lo-val { min-width: 36px; font-size: 10.5px; }
 }
 .pf-lyric-empty {
   text-align: center;
@@ -3217,10 +3136,13 @@ body.dragging #content::after {
   position: relative;
   z-index: 2;
   width: 100%;
+  /* 左右内距提成变量：左下角返回按钮要按「窗口边 24px」定位，
+     胶囊靠它算回退量，两处不会各写一份 clamp 走偏 */
+  --pf-pad-x: clamp(28px, 4vw, 96px);
   /* 和主体同宽，进度条不会在超宽屏上从最左拉到最右 */
   max-width: 1700px;
   margin: 0 auto;
-  padding: clamp(10px, 1.4vh, 24px) clamp(28px, 4vw, 96px) clamp(16px, 2.2vh, 40px);
+  padding: clamp(10px, 1.4vh, 24px) var(--pf-pad-x) clamp(16px, 2.2vh, 40px);
   transition: opacity 0.45s ease, transform 0.45s ease;
 }
 .pf-progress {
@@ -3276,7 +3198,8 @@ body.dragging #content::after {
 /* 收口用 grid 三列，不用 flex 配重：flex 的 flex-basis:0 会跟右侧区的 padding 掺在一起算，
    实测会把中区挤偏 10px（内容宽度一变还会变），grid 的 minmax(0,1fr) 两列严格等宽，
    中列中心 = 容器中心，跟里面装多少按钮无关。
-   中间组内部必须左右各 3 个按钮对称，「播放」才是正中间那一个 —— 加按钮请成对加。 */
+   中间组内部左右必须对称（v1.6.1 起每边 2 个：模式 / 上一首 | 播放 | 下一首 / 均衡器），
+   「播放」才是正中间那一个 —— 加按钮请成对加。 */
 .pf-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -3291,6 +3214,15 @@ body.dragging #content::after {
 }
 .pf-side-right { grid-column: 3; justify-self: end; padding-right: clamp(0px, 1.4vw, 26px); }
 .pf-center { grid-column: 2; }
+/* 左区（2026-12-17）：只装歌词胶囊，靠右收口 —— 胶囊右缘正好落在「播放模式」左边，
+   同时给左下角那颗 48px 返回按钮让出位置（24 + 48 + 16 = 88px 起）。 */
+.pf-side-left {
+  grid-column: 1;
+  justify-self: stretch;
+  justify-content: flex-end;
+  /* 回退量 = 88px 减去本来就在的左内距，长宽比不变时胶囊起点恒为 88px */
+  padding-left: max(0px, calc(88px - var(--pf-pad-x)));
+}
 #pf-mode {
   display: flex;
   align-items: center;
@@ -3370,6 +3302,8 @@ body.dragging #content::after {
   pointer-events: none;
 }
 #player-full.idle .pf-lyric-capsule { opacity: 0; pointer-events: none; }
+/* 返回按钮也归操作层：沉浸态一起淡出（它现在贴在页面左下角，不跟着 .pf-bottom 隐） */
+#player-full.idle .pf-back-btn { opacity: 0; pointer-events: none; }
 /* 歌词模式切换（原文/翻译/音译）也属于操作层，沉浸时一并隐藏 */
 #player-full.idle .pf-lyrics-toolbar { opacity: 0; visibility: hidden; pointer-events: none; }
 
@@ -3414,11 +3348,13 @@ body.is-fullscreen .pf-top { padding-top: 14px; }
   .pf-meta { margin-top: 12px; gap: 4px; }
   .pf-title { font-size: clamp(16px, 2.2vh, 20px); }
   .pf-meta-sub { font-size: 12px; }
-  .pf-bottom { padding: 12px 26px 20px; }
+  .pf-bottom { padding: 12px 26px 20px; --pf-pad-x: 26px; }
   /* 控制条三区布局，窄窗口下两侧收窄一档，防止侧区内容挤进中间组 */
   .pf-side, .pf-center { gap: 12px; }
   .pf-ctl { width: 38px; height: 38px; font-size: 18px; }
   .pf-ctl.pf-play { width: 48px; height: 48px; font-size: 21px; }
+  /* 胶囊高度跟着按钮一起降到 38（必须和「播放模式」一模一样高） */
+  .pf-lyric-capsule { height: 38px; }
   .pf-vol-wrap { gap: 4px; }
   .pf-volume { width: 52px; }
 }

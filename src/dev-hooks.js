@@ -345,14 +345,12 @@ function attach(win, app) {
             };
           })()`);
 
-          // 逐字开关默认关：先看默认态，再打开，后面几项逐字断言才有数据
+          // 逐字默认开（v1.6.1）：工具栏那颗开关已去掉，这里只看设置值与逐字 span
           diag.wordToggleDefault = await js(`(() => ({
             setting: S.settings.wordLyrics,
-            btnOn: document.getElementById('pf-word-toggle').classList.contains('on'),
+            btnOn: !!document.getElementById('pf-word-toggle'),
             wordSpans: document.querySelectorAll('.pf-word').length
           }))()`);
-          await js(`(() => { if (!wordLyricsOn()) document.getElementById('pf-word-toggle').click(); return true; })()`);
-          await sleep(400);
 
           diag.wordSynth = await js(`(() => {
             const parsed = parseLyrics({ lrc: '[00:01.00]第一句歌词\\n[00:05.50]第二句歌词更长一点\\n[00:09.00]第三句', tlyric: '', rlyric: '', yrc: '' });
@@ -436,22 +434,13 @@ function attach(win, app) {
           await sleep(500);
 
           // ===== 本轮新增断言 =====
-          // A) 逐字 / 整行 一键切换
-          diag.wordToggle = await js(`(() => {
-            const btn = document.getElementById('pf-word-toggle');
-            const read = () => ({
-              on: btn.classList.contains('on'),
-              setting: S.settings.wordLyrics,
-              wordSpans: document.querySelectorAll('.pf-word').length,
-              hasWordsBox: document.querySelectorAll('.pf-lyric-text.has-words').length
-            });
-            const before = read();
-            btn.click();                    // 关 → 整行
-            const off = read();
-            btn.click();                    // 再开
-            const on = read();
-            return { before, off, on };
-          })()`);
+          // A) 逐字常开 / 「逐字」按钮已移除（v1.6.1）
+          diag.wordToggle = await js(`(() => ({
+            buttonGone: !document.getElementById('pf-word-toggle'),
+            on: wordLyricsOn(),
+            wordSpans: document.querySelectorAll('.pf-word').length,
+            hasWordsBox: document.querySelectorAll('.pf-lyric-text.has-words').length
+          }))()`);
 
           // B) 每首歌各自记忆歌词偏移：换歌回 0，切回来还是 +0.2s
           diag.offsetPerTrack = await js(`(async () => {

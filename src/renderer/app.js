@@ -309,8 +309,8 @@ const S = {
     saveCover: true,
     saveLyrics: true,
     cachePath: '',
-    wordLyrics: false,  // 逐字歌词（卡拉OK填充）：默认关，整行一起点亮
-    lyricScale: 1,      // 全屏歌词字号倍率
+    wordLyrics: true,   // 逐字歌词（卡拉OK填充）：2026-12-17 起默认开
+    lyricScale: 1.2,    // 全屏歌词字号倍率（默认 1.2×，最大 2.0×）
     // 歌词同步微调（秒，正数=歌词提前显示）。lyricOffset 只代表"当前这首"的实时值，
     // 真正持久化的是下面的 lyricOffsets[path]，切歌时按歌曲路径各自取值 —— 每首歌单独记住自己的调速。
     lyricOffset: 0,
@@ -407,8 +407,8 @@ const pf = {
   userScrollUntil: 0,      // 用户手动滚动后暂停自动跟随的时间点
   lyricModes: ['orig'],  // 选中的歌词模式，支持多选：orig, trans, roma
   bgIndex: 0,  // 当前显示的背景层索引（0=a, 1=b）
-  spacingSingle: 1.0,  // 单歌词行间距倍率
-  spacingDouble: 1.25  // 双歌词行间距倍率
+  spacingSingle: 1.6,  // 单歌词行间距倍率（2026-12-17 起固定 1.6，滑块已去掉）
+  spacingDouble: 1.6   // 双歌词行间距倍率（同上，两档统一 1.6）
 };
 
 // ---- 电台数据 ----
@@ -511,9 +511,9 @@ function fmtTime(s) {
   return m + ':' + String(sec).padStart(2, '0');
 }
 
-// 逐字歌词开关：默认关（整行一起点亮），开启后才有卡拉OK式单字推进
+// 逐字歌词开关：2026-12-17 起默认开（卡拉OK式单字推进），设置里可关回整行点亮
 function wordLyricsOn() {
-  return S.settings.wordLyrics === true;
+  return S.settings.wordLyrics !== false;
 }
 
 // ---------- 收藏与歌单工具函数 ----------
@@ -7117,10 +7117,8 @@ function pfHasModeContent(mode) {
 }
 // 行距只跟「实际列数」挂钩
 function pfSpacingFor(cols) {
-  const v = cols <= 1 ? pf.spacingSingle : pf.spacingDouble;
-  const n = Number(v);
-  // 老配置里「双」最大到过 3.0，新胶囊滑块量程 0.7~2.0，这里统一夹一下
-  return Math.min(2, Math.max(0.7, isFinite(n) ? n : 1));
+  // 2026-12-17 起滑块去掉，统一固定 1.6（单列 / 双列都不再各记一份）
+  return PF_LYRIC_SPACING;
 }
 function applyLyricSpacing(cols) {
   document.documentElement.style.setProperty('--lyric-spacing', pfSpacingFor(cols));
@@ -7285,35 +7283,11 @@ document.querySelectorAll('.pf-lyrics-mode').forEach(btn => {
   });
 });
 
-// ---------- 逐字 / 整行 一键切换 ----------
-// 摆在「原文 / 翻译」旁边，不用进设置页；选择会存进 settings.wordLyrics
-function syncPFWordToggle() {
-  const btn = $('pf-word-toggle');
-  if (!btn) return;
-  const on = wordLyricsOn();
-  btn.classList.toggle('on', on);
-  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-  btn.title = on ? '逐字点亮（点一下改为整行点亮）' : '整行一起点亮（点一下开启逐字推进）';
-}
-const pfWordToggleBtn = $('pf-word-toggle');
-if (pfWordToggleBtn) {
-  pfWordToggleBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const on = !wordLyricsOn();
-    S.settings.wordLyrics = on;
-    S.settings.lyricWordOptOut = true;   // 用户手动选过，别再被默认值迁移覆盖
-    // 开启时如果这首歌词还没有逐字时间轴，就地等比切一份（不重新联网）
-    if (on) {
-      if (S.lyrics && S.lyrics.length) synthWordTimings(S.lyrics);
-      if (pf.lyrics && pf.lyrics.length) synthWordTimings(pf.lyrics);
-    }
-    syncPFWordToggle();
-    saveConfig();
-    if (pf.lyrics && pf.lyrics.length) renderPFLyrics(pf.lyrics);
-    if (S.lyrics && S.lyrics.length) renderLyricsLines();
-    toast(on ? '已开启逐字点亮' : '已改为整行点亮');
-  });
-}
+// ---------- 逐字点亮 ----------
+// 2026-12-17：逐字改成默认常开，海报工具栏那颗「逐字 / 整行」按钮去掉了。
+// 设置页里还留着一个复选框，需要退回整行点亮时仍能关（syncPFWordToggle 保留为空实现，
+// 免得别处的调用点全要改）。
+function syncPFWordToggle() { /* 按钮已移除，无需同步 */ }
 
 // ESC：先退真全屏，再退播放页（两层，避免一按就整个退出）
 document.addEventListener('keydown', (e) => {
@@ -7339,16 +7313,11 @@ $('pf-fav').addEventListener('click', () => {
     updatePFFavBtn();
   }
 });
-// 专辑页面歌单按钮
-$('pf-playlist').addEventListener('click', (e) => {
-  if (S.current >= 0) {
-    showPlaylistMenu(e, S.tracks[S.current].path);
-  }
-});
+// 专辑页面的「添加到歌单」按钮 2026-12-17 按需求去掉（功能仍在列表右键菜单里）
 
-// 歌词行距滑块（2026-12-16：从左下角胶囊里唯一那条「行距」滑块驱动）
-// 单列（含双语单行）写 spacingSingle、双列写 spacingDouble，两档分别记忆，
-// 用户只看一个滑块，不会对着「单/双」两条竖条发懵。
+// 行距（2026-12-17 第三版：滑块去掉，固定 1.6）
+// 单列（含双语单行）与双列统一吃 1.6；两档字段留着，配置文件里还在，切换模式不会再跳。
+const PF_LYRIC_SPACING = 1.6;
 let pfSpacingTimer = null;
 function applySpacing() {
   // 同样按实际列数取值：歌没有翻译时，只有「单」这一档有意义
@@ -7360,40 +7329,8 @@ function applySpacing() {
     requestAnimationFrame(() => pfScrollToActive(true));
   }, 90);
 }
-// 把当前生效的行距值写回滑块与数值
-function syncPfSpacingUI() {
-  const cols = pfVisibleModes().length;
-  const v = pfSpacingFor(cols);
-  const slider = $('pf-cap-spacing');
-  if (slider) slider.value = String(v);
-  const val = $('pf-cap-spacing-val');
-  if (val) val.textContent = Number(v).toFixed(1);
-  syncPfSpacingFill(v);
-}
-// 自绘轨道没有原生填充：把当前值百分比写进 --fill，CSS 用它画橙色已过段
-function syncPfSpacingFill(v) {
-  const slider = $('pf-cap-spacing');
-  if (!slider) return;
-  const min = parseFloat(slider.min);
-  const max = parseFloat(slider.max);
-  const pct = max > min ? ((Number(v) - min) / (max - min)) * 100 : 0;
-  slider.style.setProperty('--fill', Math.min(100, Math.max(0, pct)).toFixed(1) + '%');
-}
-(function initPFCapSpacing() {
-  const slider = $('pf-cap-spacing');
-  if (!slider) return;
-  // 双列最高能到 2.0，单列同样放开，切模式不会因为 max 不一致被截断
-  slider.addEventListener('input', (e) => {
-    const v = parseFloat(e.target.value);
-    const cols = pfVisibleModes().length;
-    if (cols <= 1) pf.spacingSingle = v; else pf.spacingDouble = v;
-    const val = $('pf-cap-spacing-val');
-    if (val) val.textContent = v.toFixed(1);
-    syncPfSpacingFill(v);
-    applySpacing();
-    saveConfig();
-  });
-})();
+// 滑块已经没了，这个函数只留一个空实现（别处调用点不至于报错）
+function syncPfSpacingUI() { /* 行距滑块已移除 */ }
 
 // 全屏进度条（支持拖拽）
 let pfSeeking = false;
@@ -8491,7 +8428,7 @@ function addBgPreset(hex) {
 }
 
 function applyLyricScale() {
-  const scale = S.settings.lyricScale || 1;
+  const scale = S.settings.lyricScale || LYRIC_SCALE_DEFAULT;
   document.documentElement.style.setProperty('--lyric-scale', String(scale));
   // 海报页 A+/A− 控件的数值跟着刷（启动恢复配置时也走这里）
   document.querySelectorAll('[data-fs-val]').forEach(el => {
@@ -8608,7 +8545,9 @@ document.querySelectorAll('[data-lo-val]').forEach(el => {
 
 // ---------- 海报页歌词字号（A+ / A−，点数值恢复默认） ----------
 // 步长用 0.1：数值只显示一位小数，0.05 的步长会让"点两下看起来没变化"
-const LYRIC_SCALE_MIN = 0.8, LYRIC_SCALE_MAX = 1.5, LYRIC_SCALE_STEP = 0.1;
+// 2026-12-17：默认改成 1.2×、上限放到 2.0×（用户要求能放大到两倍）
+const LYRIC_SCALE_MIN = 0.8, LYRIC_SCALE_MAX = 2, LYRIC_SCALE_STEP = 0.1;
+const LYRIC_SCALE_DEFAULT = 1.2;
 function setLyricScaleValue(v, persist = true) {
   const clamped = Math.min(LYRIC_SCALE_MAX, Math.max(LYRIC_SCALE_MIN, Math.round(v * 100) / 100));
   S.settings.lyricScale = clamped;
@@ -8631,13 +8570,13 @@ document.querySelectorAll('[data-fs]').forEach(btn => {
     setLyricScaleValue((S.settings.lyricScale || 1) + dir * LYRIC_SCALE_STEP);
   });
 });
-// 点数值恢复默认 1.0×
+// 点数值恢复默认 1.2×
 document.querySelectorAll('[data-fs-val]').forEach(el => {
   el.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (Math.abs((S.settings.lyricScale || 1) - 1) < 0.001) return;
-    setLyricScaleValue(1);
-    toast('歌词字号已恢复默认');
+    if (Math.abs((S.settings.lyricScale || 1) - LYRIC_SCALE_DEFAULT) < 0.001) return;
+    setLyricScaleValue(LYRIC_SCALE_DEFAULT);
+    toast('歌词字号已恢复默认 1.2×');
   });
 });
 
@@ -13221,10 +13160,18 @@ applyVolume();
         : Math.max(0, Math.min(1, Number(S.settings.uiTransparency)));
       saveConfig();
     }
-    // 一次性迁移：逐字歌词改为默认关（用户偏好整行一起点亮）。只翻一次，之后用户自己开关都算数
-    if (S.settings.wordLyrics === true && S.settings.lyricWordOptOut !== true) {
-      S.settings.wordLyrics = false;
-      S.settings.lyricWordOptOut = true;
+    // 一次性迁移（2026-12-17 v1.6.1）：逐字点亮改回默认开（上一版默认关）。
+    // 捎带把上一版那条「翻成关」的迁移作废 —— 只翻这一次，之后用户在设置里关掉算数。
+    if (S.settings.lyricWordDefaultOn !== true) {
+      S.settings.wordLyrics = true;
+      S.settings.lyricWordDefaultOn = true;
+      saveConfig();
+    }
+    // 一次性迁移（2026-12-17 v1.6.1）：歌词字号默认 1.2×（老配置里可能是别的值，
+    // 上一轮测试还把它写成过 1.3）。只落地一次，之后用户自己 A+ / A− 调整算数。
+    if (S.settings.lyricScaleDefaulted !== true) {
+      S.settings.lyricScale = LYRIC_SCALE_DEFAULT;
+      S.settings.lyricScaleDefaulted = true;
       saveConfig();
     }
     // 恢复全屏歌词显示偏好（原文/翻译/音译组合 + 行间距）
@@ -13234,8 +13181,9 @@ applyVolume();
         ? cfg.lyricDisplay.modes.filter(m => (m === 'orig' || m === 'trans' || m === 'bi'))
         : [];
       if (savedModes.length) pf.lyricModes = savedModes.includes('bi') ? ['bi'] : savedModes;
-      if (typeof cfg.lyricDisplay.spacingSingle === 'number') pf.spacingSingle = cfg.lyricDisplay.spacingSingle;
-      if (typeof cfg.lyricDisplay.spacingDouble === 'number') pf.spacingDouble = cfg.lyricDisplay.spacingDouble;
+      // 行距 2026-12-17 起固定 1.6，不再从配置读（滑块已去掉，读了也没法改）
+      pf.spacingSingle = PF_LYRIC_SPACING;
+      pf.spacingDouble = PF_LYRIC_SPACING;
     }
     syncPFLyricModeButtons();
     // 恢复播放队列（先只保留字符串路径，等歌曲扫描完再剔除失效项）

@@ -1457,13 +1457,9 @@
   <div class="pf-bg pf-bg-b" id="pf-bg-b"></div>
   <div class="pf-mask"></div>
 
-  <!-- 顶部栏（沉浸模式下鼠标静止 3 秒会自动淡出） -->
-  <div class="pf-top">
-    <!-- 返回按钮放顶部栏：原来挂在封面容器里，窄窗口封面被隐藏时它也跟着消失了，只能靠 Esc -->
-    <button class="pf-back-btn" id="pf-close" title="返回（Esc / 鼠标侧键）">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-    </button>
-  </div>
+  <!-- 顶部栏：只剩一条拖拽区。返回按钮 2026-12-17 挪到左下角，
+       和主界面播放栏左下角那张专辑缩略图同一处 -->
+  <div class="pf-top"></div>
 
   <!-- 主体：封面 + 歌词 -->
   <div class="pf-body">
@@ -1499,10 +1495,8 @@
                和「原文 / 翻译」是二选一关系：点它就退出分列 -->
           <button class="pf-lyrics-mode" data-mode="bi" title="原文与翻译同一行（上下叠放）">双语</button>
         </div>
-        <!-- 逐字 / 整行：一键切换，偏好会记住；默认整行一起点亮 -->
-        <button class="pf-lyrics-word" id="pf-word-toggle" title="逐字点亮（卡拉OK）" aria-pressed="false">
-          <span class="pf-word-dot"></span>逐字
-        </button>
+        <!-- 2026-12-17：逐字点亮改成默认常开，这条「逐字」开关按钮去掉了
+             （设置页里仍留一个复选框，需要退回整行点亮时还能关） -->
       </div>
       <div class="pf-lyrics" id="pf-lyrics">
         <div class="pf-lyric-empty">暂无歌词</div>
@@ -1520,15 +1514,32 @@
       </div>
       <span class="pf-time" id="pf-dur">0:00</span>
     </div>
-    <!-- 控制栏：播放/歌单类按钮全部合成一组居中，播放键左右各 3 个，严格对称才落在窗口几何中心。
-         右侧只剩「收藏 + 音量组」。左侧等宽配重由 CSS 的 .pf-controls::before 撑起，
-         不要再往左边塞按钮，否则播放键会被顶偏（E2E 断言 ±2px）。 -->
+    <!-- 控制栏：中区严格对称（播放键左右各 2 个），播放键永远落在窗口几何中心。
+         2026-12-17：剪掉「添加到歌单」「播放列表」两个按钮（功能仍在右键 / 主界面），
+         中区剩 播放模式 / 上一首 / 播放 / 下一首 / 均衡器。
+         左区放「返回 + 歌词胶囊」，胶囊贴左区右端，紧挨播放模式按钮左边。 -->
     <div class="pf-controls">
+      <div class="pf-side pf-side-left">
+        <!-- 歌词控制胶囊（2026-12-17 第二版）：行距滑块去掉（固定 1.6），
+             只剩同步速度与字号；高度跟播放模式按钮一致，压缩成一条短胶囊 -->
+        <div class="pf-lyric-capsule" id="pf-lyric-capsule">
+          <!-- 歌词速度微调：− 延后 / + 提前，点中间数值归零（每首歌各自记忆） -->
+          <div class="lyric-offset" title="本首歌词同步微调：+ 让歌词提前，− 让歌词延后，点数值归零">
+            <button class="lo-btn" data-lo="-1" title="歌词延后 0.1 秒">−</button>
+            <span class="lo-val" data-lo-val title="点击归零">0.0s</span>
+            <button class="lo-btn" data-lo="1" title="歌词提前 0.1 秒">+</button>
+          </div>
+          <span class="pf-cap-sep"></span>
+          <!-- 歌词字号：A+ 放大 / A− 缩小，点数值恢复默认 -->
+          <div class="lyric-offset" title="歌词字体大小：A+ 放大，A− 缩小，点数值恢复默认 1.2×">
+            <button class="lo-btn" data-fs="-1" title="歌词缩小">A−</button>
+            <span class="lo-val" data-fs-val title="点击恢复默认 1.2×">1.2×</span>
+            <button class="lo-btn" data-fs="1" title="歌词放大">A+</button>
+          </div>
+        </div>
+      </div>
       <div class="pf-center">
         <button class="pf-ctl" id="pf-mode" title="播放模式"></button>
-        <button class="pf-ctl pf-playlist-btn" id="pf-playlist" title="添加到歌单">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
-        </button>
         <button class="pf-ctl" id="pf-prev" title="上一首">
           <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
             <path d="M6 5h2v14H6zM20 5v14L9.5 12z"/>
@@ -1545,12 +1556,6 @@
         <button class="pf-ctl" id="pf-next" title="下一首">
           <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
             <path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/>
-          </svg>
-        </button>
-        <button class="pf-ctl" id="pf-queue" title="播放列表">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-            <path d="M4 6h16M4 11h16M4 16h9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-            <path d="M17 14l4 2.5-4 2.5z" fill="currentColor"/>
           </svg>
         </button>
         <button class="pf-ctl" id="pf-eq" title="均衡器 / 音频曲线">
@@ -1583,30 +1588,11 @@
     </div>
   </div>
 
-  <!-- 左下角歌词控制胶囊（2026-12-16）：行距 / 同步速度 / 字号。
-       原来挤在窗口最右侧的竖向轨道里，既难发现又占歌词宽度；
-       挪到左下角空白区做成一条胶囊，和底部控制栏同一水平风格。 -->
-  <div class="pf-lyric-capsule" id="pf-lyric-capsule">
-    <label class="pf-cap-group" title="歌词行距：往右拉更疏，往左拉更密">
-      <span class="pf-cap-label">行距</span>
-      <input type="range" class="pf-hslider" id="pf-cap-spacing" min="0.7" max="2" step="0.05" value="1">
-      <span class="pf-cap-val" id="pf-cap-spacing-val">1.0</span>
-    </label>
-    <span class="pf-cap-sep"></span>
-    <!-- 歌词速度微调：− 延后 / + 提前，点中间数值归零（每首歌各自记忆） -->
-    <div class="lyric-offset" title="本首歌词同步微调：+ 让歌词提前，− 让歌词延后，点数值归零">
-      <button class="lo-btn" data-lo="-1" title="歌词延后 0.1 秒">−</button>
-      <span class="lo-val" data-lo-val title="点击归零">0.0s</span>
-      <button class="lo-btn" data-lo="1" title="歌词提前 0.1 秒">+</button>
-    </div>
-    <span class="pf-cap-sep"></span>
-    <!-- 歌词字号：A+ 放大 / A− 缩小，点数值恢复默认 -->
-    <div class="lyric-offset" title="歌词字体大小：A+ 放大，A− 缩小，点数值恢复默认 1.0×">
-      <button class="lo-btn" data-fs="-1" title="歌词缩小">A−</button>
-      <span class="lo-val" data-fs-val title="点击恢复默认 1.0×">1.0×</span>
-      <button class="lo-btn" data-fs="1" title="歌词放大">A+</button>
-    </div>
-  </div>
+  <!-- 返回按钮（2026-12-17 从顶部栏挪到这里）：直接挂在整页上，
+       左 24px / 离窗口底 12px / 48px 见方，和主界面播放栏左下角那张专辑缩略图完全重合。 -->
+  <button class="pf-back-btn" id="pf-close" title="返回（Esc / 鼠标侧键）">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+  </button>
 </div>
 <div class="window-controls">
   <button id="btn-mini-bar" class="win-ctrl" title="缩成悬浮条（右键设置）">
