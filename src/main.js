@@ -3141,7 +3141,9 @@ function getUpdater() {
   if (updater !== null) return updater;
   try {
     const { autoUpdater } = require('electron-updater');
-    autoUpdater.autoDownload = true;          // 发现新版本就后台开始下，省一次点击
+    // 2026-12-16：改成「用户点一下才下载」——顶栏胶囊先显示「有更新版本」，
+    // 点它才下，下完再显示「安装」；不再静默吃带宽。
+    autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false; // 装不装、什么时候装，由用户点按钮决定
     autoUpdater.logger = {
       info() {}, warn() {}, debug() {},
@@ -3183,6 +3185,21 @@ ipcMain.handle('update-check', () => {
     return { ok: true, mode: 'manual' };
   }
   return { ok: true, mode: 'auto' };
+});
+
+// 渲染层点「有更新版本」：真正开始下载（autoDownload 已关，必须靠这一下触发）
+ipcMain.handle('update-download', () => {
+  const up = (app.isPackaged && !process.env.MUSICSMX_DISABLE_AUTOUPDATE) ? getUpdater() : false;
+  if (!up) return { ok: false, error: '当前版本不支持内置下载' };
+  try {
+    const p = up.downloadUpdate();
+    if (p && typeof p.catch === 'function') p.catch((err) => {
+      try { if (win && !win.isDestroyed()) win.webContents.send('update-status', { state: 'error', error: err && (err.message || String(err)) }); } catch (e) {}
+    });
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || '下载启动失败' };
+  }
+  return { ok: true };
 });
 
 // 渲染层点「重启并更新」：静默安装（NSIS /S），装完自动把软件拉起来。

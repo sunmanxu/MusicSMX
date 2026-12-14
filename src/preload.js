@@ -76,6 +76,7 @@ try {
     reindexCache: (targetDir, sourceDirs) => ipcRenderer.invoke('reindex-cache', { targetDir, sourceDirs }),
     checkDir: (dir) => ipcRenderer.invoke('check-dir', { dir }),
     updateCheck: () => ipcRenderer.invoke('update-check'),
+    updateDownload: () => ipcRenderer.invoke('update-download'),
     updateInstall: () => ipcRenderer.invoke('update-install'),
     onUpdateStatus: (cb) => {
       const h = (e, payload) => { try { cb(payload); } catch (err) {} };

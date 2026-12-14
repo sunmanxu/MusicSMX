@@ -53,6 +53,9 @@
     </div>
     <!-- 顶栏工具按钮 -->
     <div class="top-tools">
+      <!-- 版本号胶囊（2026-12-16）：原来在设置面板里，挪到「在线搜歌」左边。
+           最新版 = 半透明浅绿；有更新 = 半透明橙「有更新版本」，点一下在软件内下载。 -->
+      <button id="update-chip" class="update-chip" type="button" title="正在读取版本号…">v…</button>
       <button id="btn-online" class="ctl" title="在线搜歌（咪咕 / 酷狗 / 酷我 / QQ）">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.2 2.4 3.4 5.5 3.4 9s-1.2 6.6-3.4 9c-2.2-2.4-3.4-5.5-3.4-9S9.8 5.4 12 3z"/></svg>
       </button>
@@ -203,8 +206,6 @@
         </div>
         <ul id="recycle-bin-list" class="recycle-bin-list" style="display: none;"></ul>
       </div>
-      <!-- 版本角标：侧栏最底部，启动时从主进程读 package.json 的 version -->
-      <div id="app-version" title="MusicSMX 版本号，点击检查更新"></div>
     </aside>
 
     <section id="content">
@@ -461,9 +462,8 @@
         <span>开机自启</span>
       </label>
     </div>
+    <!-- 版本号与检查更新已挪到顶栏「在线搜歌」左侧的胶囊（2026-12-16），此处只留保存 -->
     <div class="settings-pop-foot">
-      <span id="settings-version-label" style="opacity:0.5; font-size:11px; margin-right:auto; align-self:center;"></span>
-      <button class="btn ghost" id="btn-check-update">检查更新</button>
       <button class="btn" id="btn-save-settings">保存设置</button>
     </div>
 </div>
@@ -626,6 +626,12 @@
   <div class="ctx-item" data-action="assign-track-file" title="选一首本地音频文件，把这条缺失的歌指过去；指定后立刻变成可播放的正常条目">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4 5h16l-6 7v5.5l-4 2.5v-8L4 5z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="18" r="2.2" stroke="currentColor" stroke-width="2"/></svg>
     指定本地文件…
+  </div>
+  <!-- 在线搜歌（2026-12-16）：右键任意歌曲，直接按歌名到咪咕/酷我/酷狗/QQ 搜，
+       搜到就能试听、下载进曲库；缺失歌曲尤其好用 -->
+  <div class="ctx-item" data-action="online-search" title="按这首歌的歌名在线搜，搜到可直接下载进曲库">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/><path d="M11 8v6M8 11h6"/></svg>
+    在线搜歌…
   </div>
   <div class="ctx-item" data-action="edit-title">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -1489,6 +1495,9 @@
         <div class="pf-lyrics-modes">
           <button class="pf-lyrics-mode active" data-mode="orig">原文</button>
           <button class="pf-lyrics-mode" data-mode="trans">翻译</button>
+          <!-- 双语（2026-12-16）：原文 + 翻译压在同一行里上下排版，和主流播放器的翻译效果一致。
+               和「原文 / 翻译」是二选一关系：点它就退出分列 -->
+          <button class="pf-lyrics-mode" data-mode="bi" title="原文与翻译同一行（上下叠放）">双语</button>
         </div>
         <!-- 逐字 / 整行：一键切换，偏好会记住；默认整行一起点亮 -->
         <button class="pf-lyrics-word" id="pf-word-toggle" title="逐字点亮（卡拉OK）" aria-pressed="false">
@@ -1574,33 +1583,28 @@
     </div>
   </div>
 
-  <!-- 右侧歌词间距调节滑块 -->
-  <div class="pf-spacing-panel">
-    <div class="pf-spacing-item">
-      <span class="pf-spacing-label">单</span>
-      <input type="range" class="pf-vslider" id="pf-spacing-single" min="0" max="2" step="0.05" value="1">
-      <span class="pf-spacing-val" id="pf-spacing-single-val">1.0</span>
+  <!-- 左下角歌词控制胶囊（2026-12-16）：行距 / 同步速度 / 字号。
+       原来挤在窗口最右侧的竖向轨道里，既难发现又占歌词宽度；
+       挪到左下角空白区做成一条胶囊，和底部控制栏同一水平风格。 -->
+  <div class="pf-lyric-capsule" id="pf-lyric-capsule">
+    <label class="pf-cap-group" title="歌词行距：往右拉更疏，往左拉更密">
+      <span class="pf-cap-label">行距</span>
+      <input type="range" class="pf-hslider" id="pf-cap-spacing" min="0.7" max="2" step="0.05" value="1">
+      <span class="pf-cap-val" id="pf-cap-spacing-val">1.0</span>
+    </label>
+    <span class="pf-cap-sep"></span>
+    <!-- 歌词速度微调：− 延后 / + 提前，点中间数值归零（每首歌各自记忆） -->
+    <div class="lyric-offset" title="本首歌词同步微调：+ 让歌词提前，− 让歌词延后，点数值归零">
+      <button class="lo-btn" data-lo="-1" title="歌词延后 0.1 秒">−</button>
+      <span class="lo-val" data-lo-val title="点击归零">0.0s</span>
+      <button class="lo-btn" data-lo="1" title="歌词提前 0.1 秒">+</button>
     </div>
-    <div class="pf-spacing-item">
-      <span class="pf-spacing-label">双</span>
-      <input type="range" class="pf-vslider" id="pf-spacing-double" min="1" max="3" step="0.05" value="1.25">
-      <span class="pf-spacing-val" id="pf-spacing-double-val">1.3</span>
-    </div>
-    <!-- 歌词速度微调：竖向排列，+ 提前 / − 延后，点中间数值归零（每首歌各自记忆，不再挂「速」字标签） -->
-    <div class="pf-spacing-item">
-      <div class="lyric-offset vertical" title="本首歌词同步微调（每首歌单独记忆）：+ 让歌词提前，− 让歌词延后，点数值归零">
-        <button class="lo-btn" data-lo="1" title="歌词提前 0.1 秒">+</button>
-        <span class="lo-val" data-lo-val title="点击归零">0.0s</span>
-        <button class="lo-btn" data-lo="-1" title="歌词延后 0.1 秒">−</button>
-      </div>
-    </div>
+    <span class="pf-cap-sep"></span>
     <!-- 歌词字号：A+ 放大 / A− 缩小，点数值恢复默认 -->
-    <div class="pf-spacing-item">
-      <div class="lyric-offset vertical" title="歌词字体大小：A+ 放大，A− 缩小，点数值恢复默认 1.0×">
-        <button class="lo-btn" data-fs="1" title="歌词放大">A+</button>
-        <span class="lo-val" data-fs-val title="点击恢复默认 1.0×">1.0×</span>
-        <button class="lo-btn" data-fs="-1" title="歌词缩小">A−</button>
-      </div>
+    <div class="lyric-offset" title="歌词字体大小：A+ 放大，A− 缩小，点数值恢复默认 1.0×">
+      <button class="lo-btn" data-fs="-1" title="歌词缩小">A−</button>
+      <span class="lo-val" data-fs-val title="点击恢复默认 1.0×">1.0×</span>
+      <button class="lo-btn" data-fs="1" title="歌词放大">A+</button>
     </div>
   </div>
 </div>

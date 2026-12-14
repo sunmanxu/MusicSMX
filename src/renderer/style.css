@@ -203,8 +203,11 @@ body.popover-open #topbar { -webkit-app-region: no-drag; }
 }
 
 .search-wrap {
-  flex: 1;
-  max-width: 420px;
+  /* 2026-12-16 用户要求：搜索框短一点，别把顶栏占满（原来 flex:1 会一路撑到 420px） */
+  flex: 0 1 290px;
+  width: 290px;
+  max-width: 290px;
+  min-width: 150px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2522,17 +2525,20 @@ body.dragging #content::after {
   transition: opacity 0.6s ease;
   will-change: transform, opacity;
   backface-visibility: hidden;
+  /* 播放时的极慢呼吸（40s 一循环）。动画必须常驻在这里、只用
+     animation-play-state 开关：之前写在 .playing 里，每次播放/暂停都会
+     重新声明 animation 从头开始，背景从 scale(1.14) 直接跳回 1.08 ——
+     用户看到的就是"播放/收起按钮时整页抽搐一下"（2026-12-16 修）。 */
+  animation: pf-bg-drift 40s ease-in-out infinite;
+  animation-play-state: paused;
   /* 饱和 / 对比 / 压暗已经烘进预渲染的像素里（见 app.js buildBlurredBackground）：
      在量化后的 8bit 图上再拉开对比度，只会把色彩阶梯放大成可见色带。
      这里保持无 filter，真正上屏的只剩 GPU 的放大。 */
 }
 .pf-bg-a { opacity: 1; z-index: 0; }
 .pf-bg-b { opacity: 0; z-index: 1; }
-/* 播放时的极慢呼吸（40s 一循环，静止时看不出来，动起来才有"活着的背景"） */
-.player-full.playing .pf-bg {
-  animation: pf-bg-drift 40s ease-in-out infinite;
-  animation-play-state: running;
-}
+/* 播放时只把呼吸动画"继续"起来，不重新声明，避免整页跳一下 */
+.player-full.playing .pf-bg { animation-play-state: running; }
 .player-full:not(.playing) .pf-bg { animation-play-state: paused; }
 @keyframes pf-bg-drift {
   0%   { transform: scale(1.08) translate3d(0, 0, 0); }
@@ -2670,72 +2676,86 @@ body.dragging #content::after {
 }
 .pf-back-btn svg { pointer-events: none; width: 52%; height: 52%; }
 
-/* 右侧歌词间距调节面板（纯线条，无背景） */
-.pf-spacing-panel {
+/* 左下角歌词控制胶囊（2026-12-16）：行距 / 速度 / 字号
+   原来是窗口最右侧的竖向轨道（三组竖滑块 + 两列按钮），既不明显又挡歌词宽度。
+   现在做成一条横向胶囊，钉在左下角封面下方的空白区，和底部控制栏同族质感。 */
+.pf-lyric-capsule {
   position: absolute;
-  top: 50%;
-  right: 10px;
-  transform: translateY(-50%);
-  z-index: 5;
+  left: clamp(20px, 3vw, 56px);
+  bottom: clamp(104px, 13.5vh, 158px);
+  z-index: 6;
   display: flex;
-  flex-direction: column;
-  /* 四项（单/双行距滑块 + 歌词延后 + 字号）竖向收紧，保证底部两个按钮组不被挤出可视区 */
-  gap: 12px;
-  padding: 8px 6px;
-  /* 原来 0.35 太淡，很多人都没发现右边有滑块；提到 0.55，悬停再亮到 1 */
-  opacity: 0.55;
-  transition: opacity 0.3s ease;
-}
-.pf-spacing-panel:hover {
-  opacity: 1;
-}
-.pf-spacing-item {
-  display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(16, 18, 22, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  backdrop-filter: blur(18px) saturate(1.2);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.32);
+  opacity: 0.72;
+  transition: opacity 0.3s ease, background 0.3s ease;
+  -webkit-app-region: no-drag;
 }
-.pf-spacing-label {
-  font-size: 10px;
-  color: rgba(255,255,255,0.7);
+.pf-lyric-capsule:hover { opacity: 1; background: rgba(16, 18, 22, 0.5); }
+.pf-cap-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.pf-cap-label {
+  font-size: 11px;
   font-weight: 600;
+  color: rgba(255, 255, 255, 0.68);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
-.pf-spacing-val {
-  font-size: 9px;
-  color: rgba(255,255,255,0.6);
+.pf-cap-val {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.6);
   font-variant-numeric: tabular-nums;
   min-width: 24px;
   text-align: center;
 }
-/* 纵向滑块（全屏右侧歌词间距）：2026-11-22 用户两次反馈「太粗」——原生
-   slider-vertical 的轨道粗细不受元素宽度控制，改 appearance:none 自绘：
-   3px 细轨 + 9px 圆点拇指，橙色填充用 --fill 变量（app.js 同步）画渐变 */
-.pf-vslider {
+.pf-cap-sep {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+/* 横向滑块：自绘细轨，已过段用主题橙填充（--fill 由 app.js 同步），
+   和外观面板里的「海报氛围」滑块同一种手感 */
+.pf-hslider {
   -webkit-appearance: none;
   appearance: none;
-  width: 10px;
-  height: 96px;
-  writing-mode: vertical-lr;
-  direction: rtl;
-  cursor: pointer;
-  outline: none;
-  background: none;
-}
-.pf-vslider::-webkit-slider-runnable-track {
-  width: 3px;
+  width: 84px;
+  height: 3px;
   border-radius: 2px;
-  background: linear-gradient(to top,
+  background: linear-gradient(to right,
     var(--accent) var(--fill, 0%),
-    color-mix(in srgb, var(--text-faint) 55%, transparent) var(--fill, 0%));
+    rgba(255, 255, 255, 0.22) var(--fill, 0%));
+  outline: none;
+  cursor: pointer;
 }
-.pf-vslider::-webkit-slider-thumb {
+.pf-hslider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 9px;
-  height: 9px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
-  background: var(--accent);
-  margin-left: -3px; /* 9px 拇指压在 3px 轨道上居中：(3-9)/2 */
+  background: #fff;
+  border: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+}
+.pf-hslider:focus-visible { outline: 1px solid rgba(255,255,255,0.5); outline-offset: 4px; }
+/* 胶囊里的速度/字号组：去掉竖排容器的底色，直接并进胶囊 */
+.pf-lyric-capsule .lyric-offset {
+  background: transparent;
+  padding: 0;
+  gap: 0;
 }
 
 /* 主体 */
@@ -2989,6 +3009,9 @@ body.dragging #content::after {
 }
 .pf-lyrics {
   flex: 1;
+  /* 滚动容器自身做 offsetParent：app.js 的滚动定位用 offsetTop 量布局盒子，
+     避免当前行 transform: scale 把测量结果带偏（抽搐/抖动） */
+  position: relative;
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-behavior: smooth;
@@ -3112,6 +3135,25 @@ body.dragging #content::after {
 }
 .pf-lyric-line.active .pf-lyric-text { transform: scale(1.1); }
 
+/* 双语单行（2026-12-16）：原文和翻译压在同一个歌词行里，原文在上、翻译小一号在下，
+   竖向仍然是一列正常滚动，和主流播放器的翻译排版一致。 */
+.pf-lyric-text.pf-bi {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1em;
+}
+.pf-bi-orig { display: block; }
+.pf-bi-trans {
+  display: block;
+  font-size: 0.66em;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.5);
+  transition: color 0.3s ease;
+}
+.pf-lyric-line.active .pf-bi-trans { color: rgba(255, 255, 255, 0.86); }
+
 /* ---------- 逐字歌词（卡拉OK填充） ----------
    逐字数据来自酷狗 KRC / 网易云 YRC。
    每个字的"唱到哪"**只由一个 CSS 变量 --p（0~1）决定**，不切 class、不改 color，
@@ -3153,8 +3195,15 @@ body.dragging #content::after {
   .pf-lyric-row .pf-lyric-cell[data-mode="roma"] { font-size: calc(clamp(12px, 2.9vw, 16px) * var(--lyric-scale, 1)); }
   /* 叠放后每行只占一列，空着的翻译/音译格子可以隐藏，避免留下空行 */
   .pf-lyric-row .pf-lyric-cell:has(.pf-lyric-text:empty) { display: none; }
-  /* 叠放布局已经没有"双列"，右侧"双"行距滑块留着只会让人困惑，直接藏掉 */
-  .pf-spacing-panel .pf-spacing-item:nth-child(2) { display: none; }
+  /* 叠放布局已经没有"双列"，胶囊只留行距 / 速度 / 字号三组，不用再藏什么 */
+  /* 窄窗口：胶囊收窄一档，别压到封面和底部按钮 */
+  .pf-lyric-capsule {
+    left: 12px;
+    bottom: 84px;
+    gap: 7px;
+    padding: 6px 10px;
+  }
+  .pf-hslider { width: 62px; }
 }
 .pf-lyric-empty {
   text-align: center;
@@ -3320,7 +3369,7 @@ body.dragging #content::after {
   transform: translateY(16px);
   pointer-events: none;
 }
-#player-full.idle .pf-spacing-panel { opacity: 0; pointer-events: none; }
+#player-full.idle .pf-lyric-capsule { opacity: 0; pointer-events: none; }
 /* 歌词模式切换（原文/翻译/音译）也属于操作层，沉浸时一并隐藏 */
 #player-full.idle .pf-lyrics-toolbar { opacity: 0; visibility: hidden; pointer-events: none; }
 
@@ -4009,23 +4058,58 @@ body.is-fullscreen .pf-top { padding-top: 14px; }
 .settings-pop .path-row { display: flex; gap: 6px; width: 100%; }
 .settings-pop .path-row input[type="text"] { flex: 1; min-width: 0; }
 .settings-pop .settings-pop-foot {
-  display: flex; justify-content: space-between; align-items: center;
+  /* 检查更新按钮与版本号已挪到顶栏胶囊（2026-12-16），底部只剩「保存设置」，靠右收尾 */
+  display: flex; justify-content: flex-end; align-items: center;
   padding-top: 10px; border-top: 1px solid var(--border);
 }
-/* 版本角标：钉在侧栏底部空区（回收站下方、播放栏上方），不随侧栏滚动，点击 = 检查更新 */
-#app-version {
-  position: fixed;
-  left: 14px;
-  bottom: 78px;   /* 播放栏 72px + 6px 间距 */
-  z-index: 5;
-  font-size: 10px;
-  line-height: 1;
+/* 版本号胶囊（2026-12-16）：从设置面板挪到顶栏「在线搜歌」左侧，直接显示 vX.Y.Z。
+   最新版 = 半透明浅绿；检测到新版本 = 半透明橙的「有更新版本」，点一下在软件内下载；
+   下载完变「安装 vX」，再点就在原地安装。 */
+.update-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 20px;
+  background: transparent;
   color: var(--text-faint);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
-  user-select: none;
-  transition: color 0.15s;
+  transition: color 0.18s, background 0.18s, border-color 0.18s;
 }
-#app-version:hover { color: var(--accent); }
+.update-chip[hidden] { display: none; }
+/* 已是最新版本：浅绿 */
+.update-chip.ok {
+  color: rgba(74, 222, 128, 0.78);
+  background: rgba(74, 222, 128, 0.10);
+  border-color: rgba(74, 222, 128, 0.22);
+}
+.update-chip.ok:hover {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.17);
+  border-color: rgba(74, 222, 128, 0.4);
+}
+/* 有更新 / 下载中：半透明橙，比主题橙淡一档，不抢按钮 */
+.update-chip.avail {
+  color: rgba(251, 146, 60, 0.86);
+  background: rgba(251, 146, 60, 0.12);
+  border-color: rgba(251, 146, 60, 0.28);
+}
+.update-chip.avail:hover {
+  color: #fb923c;
+  background: rgba(251, 146, 60, 0.2);
+  border-color: rgba(251, 146, 60, 0.45);
+}
+.update-chip.busy { cursor: default; }
+.update-chip.busy:hover { color: rgba(251, 146, 60, 0.86); background: rgba(251, 146, 60, 0.12); }
 
 /* ===== 海报模式下的浮层毛玻璃（2026-11-20） =====
    海报底色默认开启后，右键菜单/弹窗/侧栏面板如果还是实心 --bg-elev，
@@ -4042,6 +4126,9 @@ body.poster-bg .submenu,
 body.poster-bg .modal-box,
 body.poster-bg .lyrics-panel,
 body.poster-bg .queue-panel,
+/* 在线搜歌 / 一键补齐浮层（2026-12-16）：之前是实心主题色，和海报染色后的
+   其他弹窗（外观、工具箱、右键菜单）两套质感，按要求并入同一族 */
+body.poster-bg .mdl-panel,
 body.poster-bg #toast {
   /* 必须用 --bg-elev-base（不透明基色）：--bg-elev 在海报模式下已被
      applyPosterBgSetting 换成半透明（alpha = 1-界面透明度），界面透明度
@@ -4070,6 +4157,7 @@ body.poster-bg .modal-box { background: color-mix(in srgb, var(--bg-elev) 76%, t
    没有模糊、边缘生硬，在已透明化的大块容器上成了一个个灰块。
    与上面浮层家族同款处理：不透明基色调淡 + backdrop 模糊，海报色透出来。 */
 body.poster-bg .search-wrap,
+body.poster-bg .mdl-search,
 body.poster-bg .float-btn {
   background: color-mix(in srgb, var(--bg-elev-base, #1a1d26) 50%, transparent);
   -webkit-backdrop-filter: blur(20px) saturate(1.3);

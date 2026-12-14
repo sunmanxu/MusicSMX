@@ -6359,12 +6359,8 @@ function openPlayerFull() {
   document.body.style.overflow = 'hidden';
   // 初始化歌词行间距（按「真正有内容的列数」选单/双间距）
   applyLyricSpacing(pfVisibleModes().length);
-  // 同步滑块值
-  $('pf-spacing-single').value = pf.spacingSingle;
-  $('pf-spacing-single-val').textContent = pf.spacingSingle.toFixed(1);
-  $('pf-spacing-double').value = pf.spacingDouble;
-  $('pf-spacing-double-val').textContent = pf.spacingDouble.toFixed(1);
-  pfVsliderFillSync();
+  // 同步左下角胶囊里的行距滑块
+  syncPfSpacingUI();
   // 立即更新所有内容（封面、歌曲信息、歌词、进度、时长）
   updatePlayerFull();
   // 逐字填充的 rAF 循环（只在全屏页开着时跑）
@@ -6730,9 +6726,9 @@ function renderPFModeBtn() {
 }
 
 // 歌词模式元数据：固定列顺序 原文 → 翻译 → 音译（不受用户点击顺序影响）
-const PF_MODE_ORDER = { orig: 0, trans: 1, roma: 2 };
-const PF_MODE_LABEL = { orig: '原文', trans: '翻译', roma: '音译' };
-const PF_MODE_KEY = { orig: 'text', trans: 'ttext', roma: 'rtext' };
+const PF_MODE_ORDER = { orig: 0, trans: 1, roma: 2, bi: 3 };
+const PF_MODE_LABEL = { orig: '原文', trans: '翻译', roma: '音译', bi: '双语' };
+const PF_MODE_KEY = { orig: 'text', trans: 'ttext', roma: 'rtext', bi: 'ttext' };
 
 // 点击歌词行跳转播放进度
 function pfSeekTo(time) {
@@ -6875,6 +6871,7 @@ function renderPFLyrics(lines) {
     // 无歌词时，降低背景透明度（更暗、更模糊）
     if (playerFull) playerFull.classList.add('no-lyrics');
     container.classList.remove('multi-col');
+    container.classList.remove('bi-mode');
     container.style.removeProperty('--lyric-cols');
     container.dataset.renderKey = '';
     pf.lyrics = [];
@@ -6886,6 +6883,22 @@ function renderPFLyrics(lines) {
   }
   // 有歌词时，恢复正常背景
   if (playerFull) playerFull.classList.remove('no-lyrics');
+
+  // 双语单行（2026-12-16）：原文 + 翻译压在同一行，天然只有一列，
+  // 不走分列那套 Grid，直接单列渲染，行距也按单列算。
+  if (pf.lyricModes.includes('bi')) {
+    applyLyricSpacing(1);
+    renderPFLyricsBi(container, lines);
+    pf.lyrics = lines;
+    pf.activeIdx = -1;
+    updatePFLyricModeButtons(lines);
+    pfWordBox = null;
+    pfWordIdx = -1;
+    updatePFLyricsHighlight(true);
+    if (pf.activeIdx < 0) container.scrollTop = 0;
+    startPFWordFill();
+    return;
+  }
 
   // 过滤掉整首歌都没有内容的翻译/音译列，避免出现一整列空白；列序固定为 原文 → 翻译
   const validModes = pfVisibleModesFor(lines).slice()
@@ -6913,6 +6926,7 @@ function renderPFLyrics(lines) {
 // 单列歌词（行数/模式不变时只更新文本，不重建 DOM）
 function renderPFLyricsSingle(container, lines, mode) {
   container.classList.remove('multi-col');
+  container.classList.remove('bi-mode');
   container.style.removeProperty('--lyric-cols');
   const existing = container.querySelectorAll('.pf-lyric-line');
   const canReuse = existing.length === lines.length
@@ -6948,9 +6962,65 @@ function renderPFLyricsSingle(container, lines, mode) {
   fadeRebuild(container); // 切歌重建后淡入，别断崖式跳出
 }
 
+// 双语单行歌词（2026-12-16 新增模式）：一行 = 原文 + 翻译上下叠放，
+// 竖向仍是一列正常滚动，和主流播放器的"翻译跟在下边"排版一致。
+// 行数不变时只改文本，不重建 DOM（避免切歌时闪一下）。
+function renderPFLyricsBi(container, lines) {
+  container.classList.remove('multi-col');
+  container.classList.add('bi-mode');
+  container.style.removeProperty('--lyric-cols');
+  const existing = container.querySelectorAll('.pf-lyric-line');
+  const canReuse = existing.length === lines.length && container.dataset.renderKey === 'bi';
+  if (canReuse) {
+    for (let i = 0; i < lines.length; i++) {
+      const div = existing[i];
+      div.dataset.t = lines[i].time;
+      const box = div.firstElementChild;
+      const a = box && box.querySelector('.pf-bi-orig');
+      const b = box && box.querySelector('.pf-bi-trans');
+      if (a) a.textContent = lines[i].text || '';
+      if (b) {
+        b.textContent = lines[i].ttext || '';
+        b.style.display = String(lines[i].ttext || '').trim() ? '' : 'none';
+      }
+    }
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  lines.forEach(line => {
+    const div = document.createElement('div');
+    div.className = 'pf-lyric-line pf-bi-line';
+    div.dataset.mode = 'bi';
+    div.dataset.t = line.time;
+    div.appendChild(pfMakeBiText(line));
+    div.addEventListener('click', function () { pfSeekTo(parseFloat(this.dataset.t)); });
+    frag.appendChild(div);
+  });
+  container.innerHTML = '';
+  container.appendChild(frag);
+  container.dataset.renderKey = 'bi';
+  fadeRebuild(container);
+}
+
+function pfMakeBiText(line) {
+  const box = document.createElement('span');
+  box.className = 'pf-lyric-text pf-bi';
+  const a = document.createElement('span');
+  a.className = 'pf-bi-orig';
+  a.textContent = line.text || '';
+  const b = document.createElement('span');
+  b.className = 'pf-bi-trans';
+  b.textContent = line.ttext || '';
+  if (!String(line.ttext || '').trim()) b.style.display = 'none';
+  box.appendChild(a);
+  box.appendChild(b);
+  return box;
+}
+
 // 多列歌词：一个滚动容器 + Grid 行对齐（行高由 CSS 保证，不靠 JS 量算）
 function renderPFLyricsColumns(container, lines, modes) {
   container.classList.add('multi-col');
+  container.classList.remove('bi-mode');
   container.style.setProperty('--lyric-cols', String(modes.length));
   const key = 'col:' + modes.join(',');
   const oldGrid = container.querySelector('.pf-lyric-grid');
@@ -7018,6 +7088,10 @@ function updatePFLyricModeButtons(lines) {
     if (mode === 'trans') {
       btn.classList.toggle('no-lyrics', !hasTrans);
       btn.title = hasTrans ? '翻译' : '翻译（本首暂无翻译歌词）';
+    } else if (mode === 'bi') {
+      // 双语必须有翻译内容才成立，没有就压暗并说明
+      btn.classList.toggle('no-lyrics', !hasTrans);
+      btn.title = hasTrans ? '原文与翻译同一行（上下叠放）' : '双语（本首暂无翻译歌词）';
     }
   });
 }
@@ -7029,6 +7103,8 @@ function updatePFLyricModeButtons(lines) {
 function pfVisibleModesFor(lines) {
   const src = lines || ((pf.lyrics && pf.lyrics.length) ? pf.lyrics : (S.lyrics || []));
   const modes = (pf.lyricModes && pf.lyricModes.length > 0) ? pf.lyricModes : ['orig'];
+  // 双语是"单列合并"模式：永远只算一列，别再叠分列逻辑
+  if (modes.includes('bi')) return ['bi'];
   const valid = modes.filter(m => m === 'orig' || src.some(l => String(l[PF_MODE_KEY[m]] || '').trim()));
   return valid.length ? valid : ['orig'];
 }
@@ -7041,7 +7117,10 @@ function pfHasModeContent(mode) {
 }
 // 行距只跟「实际列数」挂钩
 function pfSpacingFor(cols) {
-  return cols <= 1 ? pf.spacingSingle : pf.spacingDouble;
+  const v = cols <= 1 ? pf.spacingSingle : pf.spacingDouble;
+  const n = Number(v);
+  // 老配置里「双」最大到过 3.0，新胶囊滑块量程 0.7~2.0，这里统一夹一下
+  return Math.min(2, Math.max(0.7, isFinite(n) ? n : 1));
 }
 function applyLyricSpacing(cols) {
   document.documentElement.style.setProperty('--lyric-spacing', pfSpacingFor(cols));
@@ -7053,6 +7132,8 @@ function syncPFLyricModeButtons() {
     b.classList.toggle('active', pf.lyricModes.includes(b.dataset.mode));
   });
   applyLyricSpacing(pfVisibleModes().length);
+  // 行距滑块跟着"当前生效的那一档"走（单列/双列各记各的）
+  syncPfSpacingUI();
 }
 
 // 取当前高亮行对应的 DOM（单列是行本身，多列是一整行 row）
@@ -7064,6 +7145,10 @@ function pfActiveRowEl() {
 }
 
 // 把当前行滚动到可视区中间。force=true 时立即定位（不做动画、不理会用户手动滚动状态）
+// 2026-12-16 修「专辑页抽搐」：以前用 getBoundingClientRect 量当前行，而当前行的高亮是
+// transform: scale(1.1)，这个视觉放大会被算进 rect 高度里 —— 每换一句滚动目标就多算几像素，
+// 加上 smooth 动画，看起来就是歌词/页面在抽。现在改成量布局盒子（offsetTop/offsetHeight），
+// 完全不受 transform 影响，滚动目标稳定。依赖 .pf-lyrics { position: relative }。
 function pfScrollToActive(force = false) {
   const container = $('pf-lyrics');
   if (!container || pf.activeIdx < 0) return;
@@ -7071,13 +7156,12 @@ function pfScrollToActive(force = false) {
   if (!force && Date.now() < (pf.userScrollUntil || 0)) return;
   const row = pfActiveRowEl();
   if (!row) return;
-  const cRect = container.getBoundingClientRect();
-  const rRect = row.getBoundingClientRect();
-  const offset = (rRect.top - cRect.top) + rRect.height / 2 - container.clientHeight / 2;
+  const target = row.offsetTop + row.offsetHeight / 2 - container.clientHeight / 2;
+  const delta = target - container.scrollTop;
   // 当前行已接近中间安全区就不滚动，避免每句都触发动画
-  if (!force && Math.abs(offset) < Math.max(24, rRect.height * 0.6)) return;
+  if (!force && Math.abs(delta) < Math.max(24, row.offsetHeight * 0.6)) return;
   // 注意用 instant：CSS 上写了 scroll-behavior: smooth，传 auto 仍会走平滑动画
-  container.scrollTo({ top: container.scrollTop + offset, behavior: force ? 'instant' : 'smooth' });
+  container.scrollTo({ top: target, behavior: force ? 'instant' : 'smooth' });
 }
 
 // 用户手动滚动时暂停自动跟随 2.5 秒
@@ -7155,11 +7239,31 @@ function pfFilterAndClose(field, value) {
   else { pushNav(); S.filterField = field; S.filterValue = value; renderList(); toast('已筛选' + (field === 'artist' ? '歌手：' : '专辑：') + value); }
 }
 
-// 歌词模式切换（原文 / 翻译 可同时开）
+// 歌词模式切换（原文 / 翻译 可同时开；「双语」是单列合并模式，与它们二选一）
 document.querySelectorAll('.pf-lyrics-mode').forEach(btn => {
   btn.addEventListener('click', () => {
     const mode = btn.dataset.mode;
-    if (mode !== 'orig' && mode !== 'trans') return;   // 音译按钮已移除
+    if (mode !== 'orig' && mode !== 'trans' && mode !== 'bi') return;   // 音译按钮已移除
+    const rerender = () => {
+      syncPFLyricModeButtons();
+      saveConfig();  // 记住这次选择，下次启动沿用
+      if (pf.lyrics && pf.lyrics.length > 0) renderPFLyrics(pf.lyrics);
+    };
+    // 双语：原文 + 翻译压成一行，必须本首有翻译才有意义
+    if (mode === 'bi') {
+      if (!pfHasModeContent('trans')) { toast('本首暂无翻译歌词'); return; }
+      if (pf.lyricModes.length === 1 && pf.lyricModes[0] === 'bi') { toast('当前已是双语歌词'); return; }
+      pf.lyricModes = ['bi'];
+      rerender();
+      return;
+    }
+    // 从双语退出：点哪个就显示哪个（翻译没内容时留在原文）
+    if (pf.lyricModes.includes('bi')) {
+      if (mode === 'trans' && !pfHasModeContent('trans')) { toast('本首暂无翻译歌词'); return; }
+      pf.lyricModes = [mode];
+      rerender();
+      return;
+    }
     const idx = pf.lyricModes.indexOf(mode);
     if (idx >= 0) {
       // 已选中，取消选中（至少保留一个）
@@ -7177,13 +7281,7 @@ document.querySelectorAll('.pf-lyrics-mode').forEach(btn => {
       }
       pf.lyricModes.push(mode);
     }
-    // 更新按钮状态 + 行间距变量（行距按实际有内容的列数算）
-    syncPFLyricModeButtons();
-    saveConfig();  // 记住这次选择，下次启动沿用
-    // 重新渲染歌词（渲染完成后会自动定位回当前播放行）
-    if (pf.lyrics && pf.lyrics.length > 0) {
-      renderPFLyrics(pf.lyrics);
-    }
+    rerender();
   });
 });
 
@@ -7248,19 +7346,10 @@ $('pf-playlist').addEventListener('click', (e) => {
   }
 });
 
-// 歌词间距滑块
+// 歌词行距滑块（2026-12-16：从左下角胶囊里唯一那条「行距」滑块驱动）
+// 单列（含双语单行）写 spacingSingle、双列写 spacingDouble，两档分别记忆，
+// 用户只看一个滑块，不会对着「单/双」两条竖条发懵。
 let pfSpacingTimer = null;
-// 竖滑条自绘填充：appearance:none 后没有原生 accent 填充，把当前值百分比写进
-// --fill 变量，CSS 轨道用它画「已过段橙色 / 未到段灰色」渐变
-function pfVsliderFillSync() {
-  for (const id of ['pf-spacing-single', 'pf-spacing-double']) {
-    const el = $(id);
-    if (!el) continue;
-    const span = parseFloat(el.max) - parseFloat(el.min);
-    const pct = span > 0 ? ((parseFloat(el.value) - parseFloat(el.min)) / span) * 100 : 0;
-    el.style.setProperty('--fill', pct.toFixed(1) + '%');
-  }
-}
 function applySpacing() {
   // 同样按实际列数取值：歌没有翻译时，只有「单」这一档有意义
   applyLyricSpacing(pfVisibleModes().length);
@@ -7271,20 +7360,40 @@ function applySpacing() {
     requestAnimationFrame(() => pfScrollToActive(true));
   }, 90);
 }
-$('pf-spacing-single').addEventListener('input', (e) => {
-  pf.spacingSingle = parseFloat(e.target.value);
-  $('pf-spacing-single-val').textContent = pf.spacingSingle.toFixed(1);
-  pfVsliderFillSync();
-  applySpacing();
-  saveConfig();
-});
-$('pf-spacing-double').addEventListener('input', (e) => {
-  pf.spacingDouble = parseFloat(e.target.value);
-  $('pf-spacing-double-val').textContent = pf.spacingDouble.toFixed(1);
-  pfVsliderFillSync();
-  applySpacing();
-  saveConfig();
-});
+// 把当前生效的行距值写回滑块与数值
+function syncPfSpacingUI() {
+  const cols = pfVisibleModes().length;
+  const v = pfSpacingFor(cols);
+  const slider = $('pf-cap-spacing');
+  if (slider) slider.value = String(v);
+  const val = $('pf-cap-spacing-val');
+  if (val) val.textContent = Number(v).toFixed(1);
+  syncPfSpacingFill(v);
+}
+// 自绘轨道没有原生填充：把当前值百分比写进 --fill，CSS 用它画橙色已过段
+function syncPfSpacingFill(v) {
+  const slider = $('pf-cap-spacing');
+  if (!slider) return;
+  const min = parseFloat(slider.min);
+  const max = parseFloat(slider.max);
+  const pct = max > min ? ((Number(v) - min) / (max - min)) * 100 : 0;
+  slider.style.setProperty('--fill', Math.min(100, Math.max(0, pct)).toFixed(1) + '%');
+}
+(function initPFCapSpacing() {
+  const slider = $('pf-cap-spacing');
+  if (!slider) return;
+  // 双列最高能到 2.0，单列同样放开，切模式不会因为 max 不一致被截断
+  slider.addEventListener('input', (e) => {
+    const v = parseFloat(e.target.value);
+    const cols = pfVisibleModes().length;
+    if (cols <= 1) pf.spacingSingle = v; else pf.spacingDouble = v;
+    const val = $('pf-cap-spacing-val');
+    if (val) val.textContent = v.toFixed(1);
+    syncPfSpacingFill(v);
+    applySpacing();
+    saveConfig();
+  });
+})();
 
 // 全屏进度条（支持拖拽）
 let pfSeeking = false;
@@ -8498,7 +8607,8 @@ document.querySelectorAll('[data-lo-val]').forEach(el => {
 });
 
 // ---------- 海报页歌词字号（A+ / A−，点数值恢复默认） ----------
-const LYRIC_SCALE_MIN = 0.8, LYRIC_SCALE_MAX = 1.5, LYRIC_SCALE_STEP = 0.05;
+// 步长用 0.1：数值只显示一位小数，0.05 的步长会让"点两下看起来没变化"
+const LYRIC_SCALE_MIN = 0.8, LYRIC_SCALE_MAX = 1.5, LYRIC_SCALE_STEP = 0.1;
 function setLyricScaleValue(v, persist = true) {
   const clamped = Math.min(LYRIC_SCALE_MAX, Math.max(LYRIC_SCALE_MIN, Math.round(v * 100) / 100));
   S.settings.lyricScale = clamped;
@@ -8791,66 +8901,93 @@ $('btn-save-settings').addEventListener('click', async () => {
   saveConfig();
 });
 
-// ---------- 版本号与检查更新 ----------
-// 版本号两处显示：侧栏底部角标 + 设置面板左下角。数据统一来自主进程
+// ---------- 版本号与自动更新（2026-12-16 改版） ----------
+// 版本号只在顶栏「在线搜歌」左边的胶囊里显示，数据统一来自主进程
 // app.getVersion()（打包后 = package.json 的 version）。
-// 检查更新（2026-12-05 改成「提示式自动更新」）：
-//   打包版 → 主进程用 electron-updater 检查并后台下载（差分，只拉变化的块），
-//            这里只跟着 update-status 事件改文案；下好后按钮变「重启并更新 vX.Y.Z」，
-//            点一下就在原地静默装完并自动重开，不再跳浏览器手动下包。
-//   开发版 / electron-updater 不可用 → 主进程回 mode:'manual'，仍走原来的
-//            GitHub API 检查 + 浏览器下载（否则开发时点一下就没反应）。
-let lastUpdateResult = null;
-let updatePhase = 'idle';
-let updateReadyVersion = '';
+// 状态机：
+//   启动 → 静默检查一次（不弹任何提示）
+//   已是最新   → 胶囊 = vX.Y.Z，半透明浅绿
+//   有新版本   → 胶囊 = 「有更新版本」，半透明橙；点一下在软件内下载（不跳浏览器）
+//   下载中     → 胶囊 = 「下载中 45%」（仍可点，给个提示）
+//   下载完成   → 胶囊 = 「安装 vX.Y.Z」；再点一下原地安装并自动重开
+//   检查失败   → 保持版本号，title 写明原因，点一下重试
+// 打包版走 electron-updater（主进程 autoDownload=false，必须这里点一下才下）；
+// 开发版 / 引擎不可用时主进程回 mode:'manual'，退回 GitHub API 检查，点击打开 Release 页。
+let appCurrentVersion = '';
+let updatePhase = 'idle';       // idle | checking | available | downloading | ready | none | error
+let updateLatest = '';          // 待更新的目标版本
+let updatePercent = 0;
+let updateError = '';
+let devUpdateInfo = null;       // 开发版 GitHub 检查结果（无自动下载能力时用）
 
-function updateBtnReset(text) {
-  const btn = $('btn-check-update');
-  if (!btn) return;
-  btn.dataset.busy = '';
-  delete btn.dataset.download;
-  btn.textContent = text || '检查更新';
+// 只改这一个胶囊的外观，所有状态都从这里渲染，避免多处改文案对不上
+function renderUpdateChip() {
+  const el = $('update-chip');
+  if (!el) return;
+  const ver = appCurrentVersion ? 'v' + appCurrentVersion : 'v…';
+  let text = ver;
+  let cls = 'ok';
+  let title = '当前版本 ' + ver + '（已是最新，点一下重新检查）';
+  if (updatePhase === 'checking') {
+    title = '正在检查更新…';
+  } else if (updatePhase === 'available') {
+    text = '有更新版本';
+    cls = 'avail';
+    title = '发现新版本 v' + updateLatest + '（当前 ' + ver + '），点击在软件内下载';
+  } else if (updatePhase === 'downloading') {
+    text = '下载中 ' + updatePercent + '%';
+    cls = 'avail busy';
+    title = '新版本 v' + updateLatest + ' 正在下载，下完会提示安装';
+  } else if (updatePhase === 'ready') {
+    text = '安装 v' + updateLatest;
+    cls = 'avail';
+    title = '新版本 v' + updateLatest + ' 已下载好，点击安装并自动重启';
+  } else if (updatePhase === 'error') {
+    // 失败也保持"可点"的样子：点一下就是重查
+    cls = 'ok';
+    title = '上次检查更新失败：' + (updateError || '网络错误') + '（点一下重试）';
+  } else if (updatePhase === 'none') {
+    title = '当前版本 ' + ver + '（已是最新，点一下重新检查）';
+  }
+  el.textContent = text;
+  el.className = 'update-chip ' + cls;
+  el.title = title;
+  el.dataset.phase = updatePhase;
 }
 
-// 主进程推来的更新状态：一条事件驱动整个按钮文案，避免渲染层自己也轮询
+// 主进程推来的更新状态：一条事件驱动整个胶囊，渲染层不自己轮询
 function applyUpdateState(p) {
   if (!p || !p.state) return;
-  const btn = $('btn-check-update');
-  if (!btn) return;
-  updatePhase = p.state;
   if (p.state === 'checking') {
-    btn.dataset.busy = '1';
-    btn.textContent = '检查中…';
+    updatePhase = 'checking';
   } else if (p.state === 'available') {
-    btn.dataset.busy = '1';
-    btn.textContent = '准备下载…';
+    updatePhase = 'available';
+    if (p.version) updateLatest = String(p.version);
   } else if (p.state === 'downloading') {
-    btn.dataset.busy = '1';
-    btn.textContent = '下载中 ' + (p.percent || 0) + '%';
+    updatePhase = 'downloading';
+    updatePercent = Math.max(0, Math.min(100, Math.round(p.percent || 0)));
   } else if (p.state === 'ready') {
-    updateReadyVersion = p.version || '';
-    btn.dataset.busy = '';
-    btn.dataset.download = 'install';
-    btn.textContent = '重启并更新' + (p.version ? ' v' + p.version : '');
-    const ver = appCurrentVersion || (lastUpdateResult && lastUpdateResult.current) || '';
-    if ($('settings-version-label')) $('settings-version-label').textContent = (ver ? 'v' + ver : '') + ' · 新版本已就绪';
-    toast('新版本已下载好，点「重启并更新」就装好并自动重开');
+    updatePhase = 'ready';
+    updatePercent = 100;
+    if (p.version) updateLatest = String(p.version);
+    toast('新版本 ' + (updateLatest ? 'v' + updateLatest : '') + ' 已下载好，点顶栏的「安装」即可');
   } else if (p.state === 'none') {
-    updateBtnReset('检查更新');
-    lastUpdateResult = { ok: true, current: p.version || '', updateAvailable: false };
-    toast('已是最新版本 v' + (p.version || ''));
+    updatePhase = 'none';
+    if (p.version) appCurrentVersion = String(p.version);
+    devUpdateInfo = null;
   } else if (p.state === 'error') {
-    updateBtnReset('检查更新');
-    toast('检查更新失败：' + (p.error || '网络错误'));
+    updatePhase = 'error';
+    updateError = p.error || '网络错误';
   }
+  renderUpdateChip();
 }
 if (mb.onUpdateStatus) { try { mb.onUpdateStatus(applyUpdateState); } catch (e) {} }
 
-async function runUpdateCheck() {
-  const btn = $('btn-check-update');
-  if (btn.dataset.busy === '1') return;
-  btn.dataset.busy = '1';
-  btn.textContent = '检查中…';
+// silent=true：启动时那次检查，失败不弹 toast（用户没点，不该被打扰）
+async function runUpdateCheck(silent) {
+  if (updatePhase === 'downloading' || updatePhase === 'ready') return;
+  updatePhase = 'checking';
+  renderUpdateChip();
   let mode = 'manual';
   try {
     if (mb.updateCheck) {
@@ -8859,69 +8996,87 @@ async function runUpdateCheck() {
     }
   } catch (e) { mode = 'manual'; }
   if (mode === 'auto') return;   // 打包版：后面全由 update-status 事件接手
-  // 开发版旧路径：查 GitHub Releases，有更新就把按钮改成「去下载」（浏览器）
+  // 开发版：查 GitHub Releases，只做提示，点胶囊去 Release 页手动下
   let res;
   try {
     res = await mb.checkUpdate();
   } catch (e) {
     res = { ok: false, error: e && e.message || String(e) };
   }
-  updateBtnReset('检查更新');
-  if (!res.ok) {
-    toast('检查更新失败：' + (res.error || '网络错误'));
+  if (!res || !res.ok) {
+    updatePhase = 'error';
+    updateError = (res && res.error) || '网络错误';
+    renderUpdateChip();
+    if (!silent) toast('检查更新失败：' + updateError);
     return;
   }
-  lastUpdateResult = res;
+  if (res.current && (!appCurrentVersion || res.current !== appCurrentVersion)) appCurrentVersion = String(res.current);
   if (res.updateAvailable) {
-    toast('发现新版本 v' + res.latest + '（当前 v' + res.current + '）');
-    // 两个入口都切成「去下载」：设置按钮 + 侧栏角标
-    btn.textContent = '去下载 v' + res.latest;
-    btn.dataset.download = 'page';
-    const v = $('app-version');
-    if (v) v.textContent = 'v' + res.current + ' · 有新版本';
-    if ($('settings-version-label')) $('settings-version-label').textContent = 'v' + res.current + ' · 有新版本 v' + res.latest;
+    devUpdateInfo = res;
+    updatePhase = 'available';
+    updateLatest = String(res.latest || '');
   } else {
-    toast('已是最新版本 v' + res.current);
+    devUpdateInfo = null;
+    updatePhase = 'none';
+  }
+  renderUpdateChip();
+  if (!silent && updatePhase === 'none') toast('已是最新版本 v' + appCurrentVersion);
+}
+
+async function installUpdate() {
+  if (!mb.updateInstall) { toast('当前版本不支持自动安装'); return; }
+  toast('正在安装' + (updateLatest ? ' v' + updateLatest : '') + '，装完会自动重开');
+  try {
+    const r = await mb.updateInstall();
+    if (r && r.ok === false) toast(r.error || '安装失败');
+  } catch (e) {
+    toast('安装失败：' + (e && e.message || e));
   }
 }
 
-function openUpdateDownload() {
-  const btn = $('btn-check-update');
-  // 已下载好：就在原地静默安装 + 自动重启
-  if (btn && btn.dataset.download === 'install') {
-    if (mb.updateInstall) {
-      mb.updateInstall().then(r => { if (r && !r.ok) toast(r.error || '安装失败'); }).catch(() => toast('安装失败'));
+async function onUpdateChipClick() {
+  if (updatePhase === 'downloading') {
+    toast('新版本正在下载（' + updatePercent + '%），下完会提示安装');
+    return;
+  }
+  if (updatePhase === 'ready') { installUpdate(); return; }
+  if (updatePhase === 'available') {
+    // 开发版没有内置下载器：只能去 Release 页拿安装包
+    if (devUpdateInfo || !mb.updateDownload) {
+      const url = (devUpdateInfo && (devUpdateInfo.downloadUrl || devUpdateInfo.htmlUrl))
+        || 'https://github.com/sunmanxu/MusicSMX/releases';
+      mb.openExternal(url);
+      return;
+    }
+    updatePhase = 'downloading';
+    updatePercent = 0;
+    renderUpdateChip();
+    try {
+      const r = await mb.updateDownload();
+      if (r && r.ok === false) {
+        updatePhase = 'available';
+        renderUpdateChip();
+        toast(r.error || '下载启动失败，点一下重试');
+      }
+    } catch (e) {
+      updatePhase = 'available';
+      renderUpdateChip();
+      toast('下载启动失败：' + (e && e.message || e));
     }
     return;
   }
-  if (!lastUpdateResult || !lastUpdateResult.updateAvailable) {
-    runUpdateCheck();
-    return;
-  }
-  mb.openExternal(lastUpdateResult.downloadUrl || lastUpdateResult.htmlUrl || 'https://github.com/sunmanxu/MusicSMX/releases');
+  runUpdateCheck(false);
 }
+$('update-chip').addEventListener('click', onUpdateChipClick);
 
-// 设置面板的检查更新按钮：检查 → 下载中 → 重启并更新，都在同一个按钮上
-$('btn-check-update').addEventListener('click', () => {
-  const d = $('btn-check-update').dataset.download;
-  if (d) openUpdateDownload(); else runUpdateCheck();
-});
-
-// 侧栏底部版本角标：点击 = 有更新就去装/下载，否则检查
-$('app-version').addEventListener('click', openUpdateDownload);
-
-
-// 启动时填版本号（侧栏 + 设置面板），加载失败静默留空
-let appCurrentVersion = '';
+// 启动：先读版本号填胶囊，再静默查一次更新（等首屏和曲库扫完，别抢网络）
 (async () => {
   try {
     const ver = await mb.getAppVersion();
     appCurrentVersion = String(ver || '');
-    const text = 'v' + ver;
-    const corner = $('app-version');
-    if (corner) corner.textContent = text;
-    if ($('settings-version-label')) $('settings-version-label').textContent = text;
-  } catch (e) { /* 无版本信息就不显示 */ }
+  } catch (e) { /* 无版本信息就显示 v… */ }
+  renderUpdateChip();
+  setTimeout(() => { runUpdateCheck(true).catch(() => {}); }, 2600);
 })();
 
 // ---------- 歌词面板 ----------
@@ -9023,7 +9178,7 @@ document.addEventListener('contextmenu', (e) => {
         // 占位/缺失歌曲只留：「复制歌曲名称」（第一项）、「指定本地文件」、「补全信息」、
         // 两个平台外链和「删除歌曲」。占位 = 本地根本没这首歌，
         // 要么复制歌名去别处搜索，要么直接指一个本地文件把它补回来。
-        item.style.display = (action === 'copy-track-name' || action === 'assign-track-file' || action === 'delete-track' || action === 'online-qqmusic' || action === 'online-netease' || action === 'complete-info') ? '' : 'none';
+        item.style.display = (action === 'copy-track-name' || action === 'assign-track-file' || action === 'online-search' || action === 'delete-track' || action === 'online-qqmusic' || action === 'online-netease' || action === 'complete-info') ? '' : 'none';
       } else {
         // 正常歌曲不显示「复制歌曲名称」/「指定本地文件」（那是缺失歌曲菜单专属）
         item.style.display = (action === 'copy-track-name' || action === 'assign-track-file') ? 'none' : '';
@@ -9600,6 +9755,10 @@ document.querySelectorAll('#context-menu .ctx-item').forEach(item => {
       case 'assign-track-file':
         // 缺失/占位条目：选一个本地音频把这条指过去（不用再导入整张歌单）
         assignTrackFile(track);
+        break;
+      case 'online-search':
+        // 右键任意歌曲：直接按歌名到在线音源搜，搜到能试听/下载入库
+        openMusicDLPanel(track.title || '', true);
         break;
       case 'edit-title':
         openEditModal(track, 'title');
@@ -13070,11 +13229,11 @@ applyVolume();
     }
     // 恢复全屏歌词显示偏好（原文/翻译/音译组合 + 行间距）
     if (cfg.lyricDisplay && typeof cfg.lyricDisplay === 'object') {
-      // 全屏只有「原文 / 翻译」两列（音译按钮已按需求移除），旧的 roma 偏好在这里清掉
+      // 全屏歌词模式：原文 / 翻译 可组合，双语（bi）是单列合并模式
       const savedModes = Array.isArray(cfg.lyricDisplay.modes)
-        ? cfg.lyricDisplay.modes.filter(m => (m === 'orig' || m === 'trans'))
+        ? cfg.lyricDisplay.modes.filter(m => (m === 'orig' || m === 'trans' || m === 'bi'))
         : [];
-      if (savedModes.length) pf.lyricModes = savedModes;
+      if (savedModes.length) pf.lyricModes = savedModes.includes('bi') ? ['bi'] : savedModes;
       if (typeof cfg.lyricDisplay.spacingSingle === 'number') pf.spacingSingle = cfg.lyricDisplay.spacingSingle;
       if (typeof cfg.lyricDisplay.spacingDouble === 'number') pf.spacingDouble = cfg.lyricDisplay.spacingDouble;
     }
@@ -14288,13 +14447,18 @@ function mdlLibraryDir() {
   return first || null;
 }
 
-function openMusicDLPanel(prefill) {
+function openMusicDLPanel(prefill, autoSearch) {
   const panel = mdlEl('musicdl-panel');
   if (!panel) return;
   panel.hidden = false;
   const input = mdlEl('mdl-input');
   if (prefill) input.value = prefill;
-  setTimeout(() => { input.focus(); input.select(); }, 30);
+  setTimeout(() => {
+    input.focus();
+    input.select();
+    // 右键「在线搜歌」：进来就直接按歌名搜一次，不用再敲回车
+    if (autoSearch && (input.value || '').trim()) runMdlSearch();
+  }, 30);
 }
 
 function closeMusicDLPanel() {
