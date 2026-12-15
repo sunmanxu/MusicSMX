@@ -3094,6 +3094,23 @@ function cmpVer(a, b) {
 // 查 GitHub Releases 最新版：仓库里推的是源码，安装包只存在于 Release 的 assets 里。
 // 源码推送本身不会产生安装包——发布走 GitHub Actions（见 .github/workflows/release.yml）
 // 或手动上传 setup.exe 到 Release。
+//
+// 2026-12-15 修「GitHub 返回 403」：以前直接打 api.github.com/repos/.../releases/latest，
+// 未登录接口每小时只有 60 次配额（同一出口 IP 共用），撞满就 403，用户看到的就是
+// 「检查更新失败：GitHub 返回 403」。
+// 现在先读 Release 里那份 latest.yml（electron-builder 每次发版都会传，两行 YAML，
+// 里面就写着 version 和安装包文件名）：
+//   https://github.com/<owner>/<repo>/releases/latest/download/latest.yml
+// 这条是普通文件下载，不消耗任何接口配额，点多少次都不会 403；接口只在读正文
+// （更新说明）时兜底，取不到也不影响「有没有新版」这个结论。
+function parseYmlVersion(text) {
+  const s = String(text || '');
+  const mv = /^version:\s*['"]?([\d.]+)['"]?\s*$/m.exec(s);
+  if (!mv) return null;
+  const mf = /^\s*-\s*url:\s*['"]?([^\s'"]+)['"]?\s*$/m.exec(s);
+  return { version: mv[1], file: mf ? mf[1] : null };
+}
+
 ipcMain.handle('check-update', async () => {
   const current = app.getVersion();
   const result = { ok: false, current, latest: null, updateAvailable: false, htmlUrl: null, downloadUrl: null, notes: '', error: null };
@@ -3104,14 +3121,55 @@ ipcMain.handle('check-update', async () => {
     req.on('response', (res) => {
       let d = '';
       res.on('data', (c) => { d += c; });
-      res.on('end', () => resolve({ status: res.statusCode, body: d }));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: d }));
     });
     req.on('error', (err) => reject(err));
     req.end();
   });
+
+  // ① 先读 latest.yml（零配额）
+  let probed = null;
+  try {
+    const r = await fetchUrl('https://github.com/sunmanxu/MusicSMX/releases/latest/download/latest.yml');
+    if (r.status === 200) probed = parseYmlVersion(r.body);
+  } catch (e) { probed = null; }
+
+  if (probed && probed.version) {
+    const latest = String(probed.version).replace(/^v/i, '');
+    result.ok = true;
+    result.latest = latest;
+    result.updateAvailable = cmpVer(latest, current) > 0;
+    result.htmlUrl = 'https://github.com/sunmanxu/MusicSMX/releases/tag/v' + latest;
+    result.downloadUrl = 'https://github.com/sunmanxu/MusicSMX/releases/download/v' + latest + '/' + (probed.file || ('MusicSMX-' + latest + '-setup.exe'));
+    // 正文（更新说明）顺手取一次；取不到也不影响"有没有新版"这个结论
+    try {
+      const r = await fetchUrl('https://api.github.com/repos/sunmanxu/MusicSMX/releases/latest');
+      if (r.status === 200) {
+        const rel = JSON.parse(r.body);
+        if (rel && rel.body) result.notes = rel.body;
+        const assets = (rel && rel.assets) || [];
+        const setup = assets.find(a => /setup\.exe$/i.test(a.name)) || assets.find(a => /\.exe$/i.test(a.name));
+        if (setup) result.downloadUrl = setup.browser_download_url;
+        if (rel && rel.html_url) result.htmlUrl = rel.html_url;
+      }
+    } catch (e) {}
+    return result;
+  }
+
+  // ② latest.yml 读不到（比如网络拦了 Release 直链）：退回接口
   try {
     const r = await fetchUrl('https://api.github.com/repos/sunmanxu/MusicSMX/releases/latest');
     if (r.status === 404) { result.error = '仓库还没有发布过 Release'; return result; }
+    if (r.status === 403 || r.status === 429) {
+      const reset = r.headers && (r.headers['x-ratelimit-reset'] || r.headers['X-RateLimit-Reset']);
+      let tip = 'GitHub 接口限流（未登录每小时 60 次）';
+      if (reset) {
+        const mins = Math.max(1, Math.ceil((Number(reset) * 1000 - Date.now()) / 60000));
+        tip += '，约 ' + mins + ' 分钟后恢复';
+      }
+      result.error = tip + '，过一会儿点一下重试';
+      return result;
+    }
     if (r.status !== 200) { result.error = 'GitHub 返回 ' + r.status; return result; }
     const rel = JSON.parse(r.body);
     const latest = String(rel.tag_name || '').replace(/^v/i, '');

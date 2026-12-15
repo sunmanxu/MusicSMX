@@ -3043,15 +3043,17 @@ body.dragging #content::after {
 .pf-lyric-row.active .pf-lyric-cell[data-mode="trans"],
 .pf-lyric-row.active .pf-lyric-cell[data-mode="roma"] { color: rgba(255,255,255,0.82); }
 
-/* 高亮放大只作用于内层 span：放大不改变行盒尺寸，因此不会压到相邻行 */
+/* 当前行的高亮：2026-12-15 去掉 transform: scale() 放大。
+   放大是给内层 span 做 2D 变换，Chromium 在过渡期间用的是「按旧尺寸缓存再拉伸」的
+   位图，0.35s 里整行字从虚到实（用户反馈：下一句蹦上来会有一瞬间从模糊到清晰）；
+   双语行字更多、行更高，这个虚化最明显。现在只留颜色 + 描边发光，不缩放、不做
+   transform 过渡，换行瞬间就是干净的一刀切，不会再有虚焦感。 */
 .pf-lyric-text {
   display: block;
   max-width: 100%;
-  transform-origin: center center;
-  transition: transform 0.35s cubic-bezier(0.22, 0.61, 0.36, 1), text-shadow 0.3s ease;
+  transition: text-shadow 0.3s ease;
 }
 .pf-lyric-row.active .pf-lyric-text {
-  transform: scale(1.07);
   text-shadow: 0 0 1px currentColor, 0 2px 20px rgba(255,255,255,0.55);
 }
 
@@ -3081,7 +3083,9 @@ body.dragging #content::after {
   /* 用 1px 同色描边模拟加粗，避免 font-weight 变化导致换行位置/行高跳动 */
   text-shadow: 0 0 1px currentColor, 0 2px 20px rgba(255,255,255,0.55);
 }
-.pf-lyric-line.active .pf-lyric-text { transform: scale(1.1); }
+/* 这里原来有一行 .pf-lyric-line.active .pf-lyric-text { transform: scale(1.1) }：
+   缩放过渡会让文字在 0.35s 里先虚后实（尤其是双语行），2026-12-15 已删，理由见
+   .pf-lyric-text 上方的注释。当前行靠纯白 + 描边发亮区分，足够明显。 */
 
 /* 双语单行（2026-12-16）：原文和翻译压在同一个歌词行里，原文在上、翻译小一号在下，
    竖向仍然是一列正常滚动，和主流播放器的翻译排版一致。 */
