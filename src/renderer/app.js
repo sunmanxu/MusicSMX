@@ -6738,7 +6738,9 @@ function pfSeekTo(time) {
 function pfMakeLyricText(mode, line) {
   const span = document.createElement('span');
   span.className = 'pf-lyric-text';
-  setLyricText(span, mode, line);
+  // 原文走 .pf-word 逐字；翻译/音译没有逐字时间轴，走译文逐词（时间由原文字字时长换算）
+  if (mode === 'orig') setLyricText(span, mode, line);
+  else setTransText(span, line, line[PF_MODE_KEY[mode]] || '');
   return span;
 }
 
@@ -6800,6 +6802,10 @@ function updatePFWordFill() {
     ? (pf.lastActiveEl.querySelector('.has-words')
        || (pf.lastActiveEl.classList.contains('has-words') ? pf.lastActiveEl : null))
     : null;
+  // 逐字进度同样吃歌词偏移，保证"整行高亮"和"逐字扫过"不会错位
+  const cur = audio.currentTime + lyricOffsetSec();
+  // 译文没有自己的时间轴，进度由原文字字时长换算出来，所以和原文共用一个 rAF 循环
+  updatePFTransFill(cur);
   if (!box) {
     if (pfWordBox) { resetPFWordBox(pfWordBox); pfWordBox = null; pfWordIdx = -1; }
     return;
@@ -6813,8 +6819,6 @@ function updatePFWordFill() {
   const words = line && line.words;
   if (!words || words.length === 0) return;
   const spans = box.children;
-  // 逐字进度同样吃歌词偏移，保证"整行高亮"和"逐字扫过"不会错位
-  const cur = audio.currentTime + lyricOffsetSec();
   let idx = -1;
   for (let i = 0; i < words.length; i++) {
     if (cur >= words[i].t) idx = i; else break;
@@ -6841,6 +6845,128 @@ function setWordProgress(el, p) {
   el.style.setProperty('--p', v.toFixed(3));
 }
 
+// ---------- 译文逐词（2026-12-16） ----------
+// 译文天生没有时间轴：YRC/KRC 的逐字时间只标在原文上，翻译是一整句字符串。
+// 做法是把整句译文按"字数"摊到原文每个字的**累计时长**上——原文唱到哪儿，译文就走到
+// 对应的比例位置；两句中间的空拍不算时长，所以不会出现"原文还在唱、译文卡住不动"。
+// 一个字一档（中文），拉丁单词按字母数加权（长词占得久一点），整体观感和原文扫光同步。
+let pfTransOwner = null;   // 译文逐词当前归属的歌词行
+let pfTransEls = [];       // 该行里所有带逐词的译文元素
+
+function pfIsCjk(ch) {
+  return /[\u2E80-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/.test(ch);
+}
+
+// 拆词：中日韩一字一档；拉丁词按整词算（空格并进前一个词，避免行内出现空档）
+function pfTransUnits(text) {
+  const out = [];
+  let buf = '';
+  for (const ch of String(text || '')) {
+    if (/\s/.test(ch)) {
+      if (buf) { buf += ch; out.push(buf); buf = ''; }
+      else if (out.length) out[out.length - 1] += ch;
+      else buf = ch;
+    } else if (pfIsCjk(ch)) {
+      if (buf) out.push(buf);
+      buf = '';
+      out.push(ch);
+    } else {
+      buf += ch;
+    }
+  }
+  if (buf) out.push(buf);
+  return out;
+}
+
+function resetTransEl(el) {
+  if (!el) return;
+  for (let i = 0; i < el.children.length; i++) clearWordProgress(el.children[i]);
+  el._idx = undefined;
+}
+
+// 把译文写进元素：能逐词就拆成 .pf-tu 并挂上绝对时间，不能就退回纯文本
+function setTransText(el, line, text) {
+  const words = line && line.words;
+  const on = wordLyricsOn() && words && words.length > 0 && String(text || '').trim();
+  if (!on) {
+    el.classList.remove('pf-trans-units');
+    // 必须无条件重写文本：拆过词的元素 textContent 恰好等于整句，
+    // 只按"文字是否一致"判断就会留下没被清掉、也不再更新的 .pf-tu（停在半亮的旧进度上）
+    if (el.childElementCount) el.textContent = text || '';
+    else if (el.textContent !== text) el.textContent = text || '';
+    el._idx = undefined;
+    return;
+  }
+  const units = pfTransUnits(text);
+  if (!units.length) { el.classList.remove('pf-trans-units'); el.textContent = text; el._idx = undefined; return; }
+  const t0 = words[0].t;
+  let total = 0;
+  for (const w of words) total += Math.max(0.05, w.d || 0);
+  const ws = units.map(u => Math.max(1, u.replace(/\s/g, '').length));
+  let wsum = 0;
+  for (const n of ws) wsum += n;
+
+  // 结构没变（同样的字数）就只更新文字和两侧时间，不重建节点
+  if (el.classList.contains('pf-trans-units') && el.childElementCount === units.length) {
+    const kids = el.children;
+    let acc = 0;
+    for (let i = 0; i < units.length; i++) {
+      const k = kids[i];
+      if (k.textContent !== units[i]) k.textContent = units[i];
+      k._t = t0 + total * (acc / wsum);
+      k._d = total * (ws[i] / wsum);
+      clearWordProgress(k);
+      acc += ws[i];
+    }
+    el._idx = undefined;
+    return;
+  }
+  el.classList.add('pf-trans-units');
+  el.textContent = '';
+  const frag = document.createDocumentFragment();
+  let acc = 0;
+  for (let i = 0; i < units.length; i++) {
+    const s = document.createElement('span');
+    s.className = 'pf-tu';
+    s.textContent = units[i];
+    s._t = t0 + total * (acc / wsum);
+    s._d = total * (ws[i] / wsum);
+    acc += ws[i];
+    frag.appendChild(s);
+  }
+  el.appendChild(frag);
+  el._idx = undefined;
+}
+
+function fillTransEl(el, cur) {
+  const kids = el.children;
+  if (!kids.length) return;
+  let idx = -1;
+  for (let i = 0; i < kids.length; i++) {
+    const t = kids[i]._t;
+    if (t === undefined) return;
+    if (cur >= t) idx = i; else break;
+  }
+  if (el._idx !== idx) {
+    for (let i = 0; i < kids.length; i++) if (i !== idx) setWordProgress(kids[i], i < idx ? 1 : 0);
+    el._idx = idx;
+  }
+  if (idx >= 0) {
+    const s = kids[idx];
+    setWordProgress(s, s._d > 0 ? (cur - s._t) / s._d : 1);
+  }
+}
+
+function updatePFTransFill(cur) {
+  const active = pf.lastActiveEl;
+  if (active !== pfTransOwner) {
+    for (const el of pfTransEls) resetTransEl(el);
+    pfTransOwner = active;
+    pfTransEls = active ? Array.prototype.slice.call(active.querySelectorAll('.pf-trans-units')) : [];
+  }
+  for (let i = 0; i < pfTransEls.length; i++) fillTransEl(pfTransEls[i], cur);
+}
+
 function startPFWordFill() {
   if (pfWordRaf) return;
   // 不降频：每帧只写一个元素的 --p，60fps 比 25fps 的"跳格"观感明显更连续
@@ -6858,6 +6984,9 @@ function stopPFWordFill() {
   if (pfWordBox) resetPFWordBox(pfWordBox);
   pfWordBox = null;
   pfWordIdx = -1;
+  for (const el of pfTransEls) resetTransEl(el);
+  pfTransOwner = null;
+  pfTransEls = [];
 }
 
 function renderPFLyrics(lines) {
@@ -6983,7 +7112,7 @@ function renderPFLyricsBi(container, lines) {
       // 原文这一层走 setLyricText：有逐字数据时会重建成 .pf-word，复用/重建都照顾到
       if (a) setLyricText(a, 'orig', lines[i]);
       if (b) {
-        b.textContent = lines[i].ttext || '';
+        setTransText(b, lines[i], lines[i].ttext || '');
         b.style.display = String(lines[i].ttext || '').trim() ? '' : 'none';
       }
     }
@@ -7015,7 +7144,8 @@ function pfMakeBiText(line) {
   setLyricText(a, 'orig', line);
   const b = document.createElement('span');
   b.className = 'pf-bi-trans';
-  b.textContent = line.ttext || '';
+  // 译文也走逐词：拆成一字一档，时间由原文的字字时长换算（见 setTransText）
+  setTransText(b, line, line.ttext || '');
   if (!String(line.ttext || '').trim()) b.style.display = 'none';
   box.appendChild(a);
   box.appendChild(b);
@@ -7040,7 +7170,9 @@ function renderPFLyricsColumns(container, lines, modes) {
         const cell = cells[c];
         const span = cell.firstElementChild;
         if (span && span.classList.contains('pf-lyric-text')) {
-          setLyricText(span, cell.dataset.mode, lines[i]);
+          const mode = cell.dataset.mode;
+          if (mode === 'orig') setLyricText(span, mode, lines[i]);
+          else setTransText(span, lines[i], lines[i][PF_MODE_KEY[mode]] || '');
         }
       }
     }

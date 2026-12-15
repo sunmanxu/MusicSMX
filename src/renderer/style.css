@@ -3112,6 +3112,18 @@ body.dragging #content::after {
     #fff calc(var(--p, 0) * 100%),
     rgba(255,255,255,0.62) calc(var(--p, 0) * 100%));
 }
+/* 译文逐词：译文本身没有时间轴，进度由原文的字字时长换算（见 app.js setTransText）。
+   基准色沿用译文那一档 0.5（当前行 0.62），唱到的字抬到纯白，比原文暗半档，主次不变。 */
+.pf-tu { color: inherit; }
+.pf-lyric-line.active .pf-tu,
+.pf-lyric-row.active .pf-tu {
+  color: transparent;
+  background-image: linear-gradient(90deg,
+    #fff calc(var(--p, 0) * 100%),
+    rgba(255,255,255,0.52) calc(var(--p, 0) * 100%));
+  -webkit-background-clip: text;
+  background-clip: text;
+}
 
 /* ---------- 逐字歌词（卡拉OK填充） ----------
    逐字数据来自酷狗 KRC / 网易云 YRC。
