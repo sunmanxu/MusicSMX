@@ -14759,7 +14759,7 @@ async function addDownloadedTrack(file, root) {
 })();
 
 // ==================== 一键补齐缺失音乐（2026-12-15） ====================
-// 缺失/占位条目逐首去咪咕 / 酷我搜「歌名 + 歌手 + 时长」最接近的版本，下载到曲库后
+// 缺失/占位条目逐首去咪咕 / 酷我 / 酷狗搜「歌名 + 歌手 + 时长」最接近的版本，下载到曲库后
 // 用 applyAssignedFile 把文件指回原条目：位置、歌单顺序、收藏全都保留，不会多出重复条目。
 const mdlBatch = { running: false, stop: false, targets: [], cur: 0, done: 0, ok: 0, fail: 0, total: 0, dlId: '', dir: '' };
 
@@ -14816,7 +14816,10 @@ function mdlCandScore(track, cand) {
   let score = sameLoose ? 60 : 40;
   if (vsT && vsT === vsC) score += 20;
   // 歌手对不上直接重罚：宁可这一首留着手动指定，也不要把别人的翻唱/改编塞进歌单
-  if (artistLooseMatch(track.artist, cand.artist)) score += 30; else score -= 35;
+  // 例外：音源压根没写歌手（或只写了 "." 这类无意义字符）——不奖不罚，只靠歌名+时长把关
+  if (artistLooseMatch(track.artist, cand.artist)) score += 30;
+  else if (!normArtistParts(cand.artist).length) score += 0;
+  else score -= 35;
 
   const d1 = Number(track.duration) || 0;
   const d2 = Number(cand.duration) || 0;
@@ -14847,24 +14850,42 @@ function mdlRankCandidates(track, items) {
     .map(x => x.item);
 }
 
+// 搜索用的「可读标题」：给搜索引擎的词必须保留英文单词间的空格和标点
+// （baseTitleOf 走 normalizeStr 会把 "Die For You" 压成 "dieforyou"，引擎基本搜不到）。
+// 括号里是版本标签（Live/Remix/伴奏/片段…）就保留，是影视剧名/(为你而战)这类说明才去掉。
+function mdlSearchTitleOf(t) {
+  const raw = String((t && t.title) || '').trim();
+  if (!raw) return '';
+  const cleaned = raw
+    .replace(/[（(［\[【]([^）)］\]】]*)[）)］\]】]/g, (m, inner) => (LYRIC_TITLE_VERSION_RE.test(inner) ? ' ' + inner + ' ' : ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || raw;
+}
+
 // 搜索关键词候选：带括号的版本注释、多歌手写法会把引擎搞混，逐级退让
-//   1) 主标题 + 第一个歌手   2) 主标题   3) 主标题前 40 字
+//   1) 可读标题 + 第一个歌手   2) 可读标题   3) 可读标题前 40 字（长古典曲名） / 原歌名
+// 英文歌名必须带空格，日文歌名保留「！」等标点；不再用 normalizeStr 压成连写串
 function mdlQueryList(track) {
-  const base = baseTitleOf(track) || String(track.title || '').trim();
+  const rawTitle = String(track.title || '').trim();
+  const title = mdlSearchTitleOf(track) || rawTitle;
+  const base = baseTitleOf(track) || rawTitle;
   const firstArtist = String(track.artist || '')
     .split(/[/、,&×+;；]|\s+(?:featuring|feat|ft)\.?\s+/i)[0]
     .replace(/[（(［\[【][^）)］\]】]*[）)］\]】]/g, '')
     .trim();
   const out = [];
   const push = (q) => {
-    const v = String(q || '').trim();
-    if (v && v !== '未知歌曲' && out.indexOf(v) < 0 && out.length < 3) out.push(v);
+    const v = String(q || '').replace(/\s+/g, ' ').trim();
+    if (v && v !== '未知歌曲' && out.indexOf(v) < 0 && out.length < 4) out.push(v);
   };
-  if (base) {
-    if (firstArtist && firstArtist !== '未知歌手') push(base + ' ' + firstArtist);
-    push(base);
-    if (base.length > 40) push(base.slice(0, 40));
+  if (title) {
+    if (firstArtist && firstArtist !== '未知歌手') push(title + ' ' + firstArtist);
+    push(title);
+    if (title.length > 40) push(title.slice(0, 40));
   }
+  if (rawTitle && rawTitle !== title) push(rawTitle);
+  if (base && !out.length) push(base);
   return out;
 }
 
@@ -14875,7 +14896,7 @@ async function mdlFillOneMissing(track) {
   let lastErr = '';
   for (const q of queries) {
     let search = null;
-    try { search = await mb.musicdlSearch(q, ['migu', 'kuwo']); } catch (e) { search = null; }
+    try { search = await mb.musicdlSearch(q, ['migu', 'kuwo', 'kugou']); } catch (e) { search = null; }
     if (!search || !search.ok) { lastErr = '搜索失败'; continue; }
     cands = mdlRankCandidates(track, search.items || []);
     if (cands.length) break;
@@ -14929,7 +14950,8 @@ async function startMdlBatch(targets) {
     mdlBatch.done++;
     if (out.ok) {
       mdlBatch.ok++;
-      const src = out.cand && out.cand.source === 'migu' ? '咪咕' : '酷我';
+      const mdlSrcNames = { migu: '咪咕', kugou: '酷狗', kuwo: '酷我', qq: 'QQ' };
+      const src = mdlSrcNames[out.cand && out.cand.source] || '在线';
       mdlBatchRowStatus(i, '已补齐 · ' + src, 'ok');
     } else {
       mdlBatch.fail++;
