@@ -1580,6 +1580,12 @@ function createTray() {
   try {
     // 尝试多个路径加载图标
     const iconPaths = [
+      path.join(__dirname, '..', 'build', 'tray.ico'),
+      path.join(process.resourcesPath, 'build', 'tray.ico'),
+      path.join(app.getAppPath(), 'build', 'tray.ico'),
+      path.join(process.env.PORTABLE_EXECUTABLE_DIR || '', 'resources', 'build', 'tray.ico'),
+      path.join(__dirname, '..', 'build', 'tray.png'),
+      path.join(process.resourcesPath, 'build', 'tray.png'),
       path.join(__dirname, '..', 'build', 'icon.png'),
       path.join(process.resourcesPath, 'build', 'icon.png'),
       path.join(app.getAppPath(), 'build', 'icon.png'),

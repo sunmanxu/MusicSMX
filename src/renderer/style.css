@@ -212,17 +212,10 @@ body.popover-open #topbar { -webkit-app-region: no-drag; }
   width: 26px;
   height: 26px;
   border-radius: 6px;
-  background: #1A1D26;
-  color: #FF6B3D;
-  border: 1px solid rgba(255,255,255,0.14);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 900;
-  font-size: 18px;
-  font-family: 'Arial Black', Arial, sans-serif;
-  line-height: 1;
+  display: block;
+  object-fit: cover;
   flex-shrink: 0;
+  user-select: none;
 }
 
 .search-wrap {
